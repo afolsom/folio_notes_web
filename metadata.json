@@ -1,0 +1,6 @@
+{
+  "name": "Folio",
+  "description": "A warm editorial Markdown note-taking app with folders, daily notes, calendar, reminders, table view, wiki-link mind map, inline tables, code highlighting, and visual LaTeX math.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

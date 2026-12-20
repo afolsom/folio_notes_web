@@ -1,0 +1,213 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  --folio-bg: #FAF7F2;
+  --folio-surface: #FAF7F2;
+  --folio-surface-lowest: #FFFFFF;
+  --folio-surface-low: #FFFFFF;
+  --folio-surface-container: #F2ECE3;
+  --folio-surface-high: #E7DFD3;
+  --folio-outline: #DCD3C5;
+  --folio-outline-variant: #E7DFD3;
+
+  --folio-primary: #1B4D44;
+  --folio-on-primary: #FFFFFF;
+  --folio-primary-container: #D5E9E2;
+  --folio-on-primary-container: #0E2C26;
+
+  --folio-secondary: #B85D3B;
+  --folio-on-secondary: #FFFFFF;
+  --folio-secondary-container: #F9DFD4;
+  --folio-on-secondary-container: #43190A;
+
+  --folio-ink: #1C1B19;
+  --folio-ink-muted: #5D574F;
+  --folio-ink-subtle: #8C847A;
+
+  --folio-error: #B3261E;
+  --folio-error-container: #F9DEDC;
+
+  /* Editor Semantic Tokens */
+  --folio-heading-ink: #142A24;
+  --folio-syntax-whisper: #A89F94;
+  --folio-quote-bar: #B85D3B;
+  --folio-quote-text: #4D4740;
+  --folio-code-bg: #EEE7DC;
+  --folio-code-ink: #1E2D29;
+  --folio-syn-keyword: #8C2D52;
+  --folio-syn-function: #14635C;
+  --folio-syn-string: #A84A24;
+  --folio-syn-number: #2B5999;
+  --folio-syn-comment: #7A766B;
+  --folio-syn-operator: #8F5A24;
+  --folio-math-ink: #173831;
+  --folio-math-bg: #EAF2EE;
+  --folio-math-command: #1B5E50;
+  --folio-link-ink: #1B4D44;
+  --folio-wikilink-bg: #E3EFEA;
+  --folio-date-ink: #964222;
+  --folio-date-bg: #F6E7DF;
+  --folio-reminder-ink: #2B59C3;
+  --folio-reminder-bg: #E6EEFC;
+  --folio-reminder-selected-bg: #BFD4FF;
+  --folio-divider-ink: #C8BEB0;
+  --folio-checked-ink: #8F877D;
+  --folio-folder-bg: #F5ECE0;
+  --folio-folder-icon: #B85D3B;
+  --folio-toolbar-surface: #F4EFE7;
+}
+
+.dark {
+  --folio-bg: #141311;
+  --folio-surface: #141311;
+  --folio-surface-lowest: #141311;
+  --folio-surface-low: #1E1C19;
+  --folio-surface-container: #282521;
+  --folio-surface-high: #312D28;
+  --folio-outline: #443F38;
+  --folio-outline-variant: #282521;
+
+  --folio-primary: #84CEB7;
+  --folio-on-primary: #072B22;
+  --folio-primary-container: #1A4338;
+  --folio-on-primary-container: #C5EFE0;
+
+  --folio-secondary: #E5916E;
+  --folio-on-secondary: #421909;
+  --folio-secondary-container: #5D2A16;
+  --folio-on-secondary-container: #FFDBD0;
+
+  --folio-ink: #F3EEE5;
+  --folio-ink-muted: #B5ACA0;
+  --folio-ink-subtle: #8C847A;
+
+  --folio-error: #F2B8B5;
+  --folio-error-container: #8C1D18;
+
+  /* Editor Semantic Tokens */
+  --folio-heading-ink: #E7F3EE;
+  --folio-syntax-whisper: #706960;
+  --folio-quote-bar: #E5916E;
+  --folio-quote-text: #C5BCB0;
+  --folio-code-bg: #2B2723;
+  --folio-code-ink: #E5DFD5;
+  --folio-syn-keyword: #E693B5;
+  --folio-syn-function: #7AD4C1;
+  --folio-syn-string: #EA9F78;
+  --folio-syn-number: #8CB8F2;
+  --folio-syn-comment: #8C877C;
+  --folio-syn-operator: #DCB072;
+  --folio-math-ink: #E4F2EC;
+  --folio-math-bg: #1D2C28;
+  --folio-math-command: #84CEB7;
+  --folio-link-ink: #84CEB7;
+  --folio-wikilink-bg: #1C352E;
+  --folio-date-ink: #F0AD8E;
+  --folio-date-bg: #3A251D;
+  --folio-reminder-ink: #8FB3FF;
+  --folio-reminder-bg: #1E2D4A;
+  --folio-reminder-selected-bg: #143570;
+  --folio-divider-ink: #524C44;
+  --folio-checked-ink: #847D74;
+  --folio-folder-bg: #292521;
+  --folio-folder-icon: #E5916E;
+  --folio-toolbar-surface: #221F1C;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    width: 100%;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    background-color: var(--folio-bg);
+    color: var(--folio-ink);
+    font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  button:focus-visible,
+  input:focus-visible,
+  textarea:focus-visible,
+  a:focus-visible,
+  [tabindex]:focus-visible {
+    outline: 2px solid var(--folio-primary);
+    outline-offset: 2px;
+  }
+}
+
+.font-editorial {
+  font-family: 'Newsreader', Georgia, Cambria, 'Times New Roman', serif;
+}
+
+.font-sans-ui {
+  font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+}
+
+.font-mono-code {
+  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Custom warm editorial scrollbars */
+.folio-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: var(--folio-outline) transparent;
+}
+.folio-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+.folio-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.folio-scroll::-webkit-scrollbar-thumb {
+  background-color: var(--folio-outline);
+  border-radius: 9999px;
+}
+.folio-scroll::-webkit-scrollbar-thumb:hover {
+  background-color: var(--folio-ink-subtle);
+}
+
+/* Respect reduced motion */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* Hide scrollbars on horizontal chip strips */
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+@keyframes folioFadeIn {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-folio-in {
+  animation: folioFadeIn 180ms ease-out;
+}
