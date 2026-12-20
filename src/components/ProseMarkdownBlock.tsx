@@ -133,7 +133,7 @@ function parseProseBlocks(text: string): ProseBlock[] {
 }
 
 const INLINE_TOKEN_RE =
-  /(\[\[[^\]\n]+\]\]|\[[^\]]+\]\([^)\s]+\)|(?<![\w@])!?@\d{4}-\d{2}-\d{2}(?![\w-])|https?:\/\/[^\s<>()]+|www\.[^\s<>()]+|\*\*\*[^*\n]+\*\*\*|\*\*[^*\n]+\*\*|(?<!\*)\*(?!\*)[^*\n]+(?<!\*)\*(?!\*)|~~[^~\n]+~~|`[^`\n]+`|(?<!\$)\$(?!\$)[^$\n]+(?<!\$)\$(?!\$))/g;
+  /(\[\[[^\]\n]+\]\]|\[[^\]]+\]\((?:[^()\s]|\([^()\s]*\))+\)|(?<![\w@])!?@\d{4}-\d{2}-\d{2}(?![\w-])|https?:\/\/[^\s<>]+|www\.[^\s<>]+|\*\*\*[^*\n]+\*\*\*|\*\*[^*\n]+\*\*|(?<!\*)\*(?!\*)[^*\n]+(?<!\*)\*(?!\*)|~~[^~\n]+~~|`[^`\n]+`|(?<!\$)\$(?!\$)[^$\n]+(?<!\$)\$(?!\$))/g;
 
 function renderInlineMarkdown(
   line: string,
@@ -347,7 +347,9 @@ export function ProseMarkdownBlock({
   const [copiedBlockStart, setCopiedBlockStart] = useState<number | null>(null);
   const [langMenuStart, setLangMenuStart] = useState<number | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
   const lastNonceRef = useRef<number>(-1);
+  const pendingFocusCaretRef = useRef<{ start: number; end: number } | null>(null);
 
   const allNotesByNorm = useMemo(() => {
     const map = new Map<string, NoteRef>();
@@ -357,6 +359,49 @@ export function ProseMarkdownBlock({
 
   const blocks = useMemo(() => parseProseBlocks(text), [text]);
 
+  // Clean up copy feedback timer on unmount
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) window.clearTimeout(copyTimerRef.current);
+    };
+  }, []);
+
+  // Close code language menu on outside click or Escape
+  useEffect(() => {
+    if (langMenuStart === null) return;
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (!target?.closest('[data-folio-lang-menu]')) {
+        setLangMenuStart(null);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setLangMenuStart(null);
+    };
+    document.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [langMenuStart]);
+
+  // Keep focus & caret when transitioning from empty textarea to rendered block textarea
+  useEffect(() => {
+    if (!pendingFocusCaretRef.current || !editingRange || isSourceMode || !text) return;
+    const caret = pendingFocusCaretRef.current;
+    pendingFocusCaretRef.current = null;
+    requestAnimationFrame(() => {
+      const el = textareaRef.current;
+      if (!el) return;
+      const relS = Math.max(0, Math.min(caret.start - editingRange.start, el.value.length));
+      const relE = Math.max(relS, Math.min(caret.end - editingRange.start, el.value.length));
+      el.focus();
+      el.setSelectionRange(relS, relE);
+      autoResizeTextarea(el);
+    });
+  }, [editingRange, isSourceMode, text]);
+
   // Apply external selection restore (e.g. after toolbar click)
   useEffect(() => {
     if (!selectionRange || selectionRange.nonce === lastNonceRef.current) return;
@@ -364,7 +409,7 @@ export function ProseMarkdownBlock({
     const clampedStart = Math.max(0, Math.min(selectionRange.start, text.length));
     const clampedEnd = Math.max(clampedStart, Math.min(selectionRange.end, text.length));
 
-    if (isSourceMode) {
+    if (isSourceMode || !text) {
       requestAnimationFrame(() => {
         if (textareaRef.current) {
           textareaRef.current.focus();
@@ -386,11 +431,19 @@ export function ProseMarkdownBlock({
         }
       });
     }
-  }, [selectionRange, isSourceMode, editingRange, text.length]);
+  }, [selectionRange, isSourceMode, editingRange, text]);
 
   useEffect(() => {
     autoResizeTextarea(textareaRef.current);
   }, [text, isSourceMode, editingRange]);
+
+  const handleBlockBlur = (e: React.FocusEvent<HTMLTextAreaElement>) => {
+    const next = e.relatedTarget as HTMLElement | null;
+    if (next && (next.closest('[data-folio-toolbar]') || next.closest('[role="dialog"]'))) {
+      return;
+    }
+    setEditingRange(null);
+  };
 
   const handleTextareaKeyDown = (
     e: React.KeyboardEvent<HTMLTextAreaElement>,
@@ -480,8 +533,28 @@ export function ProseMarkdownBlock({
         value=""
         placeholder={placeholder ?? (isFirstSegment ? 'Start writing…' : 'Continue writing…')}
         onChange={(e) => {
+          const nextVal = e.target.value;
+          const s = e.target.selectionStart ?? nextVal.length;
+          const end = e.target.selectionEnd ?? nextVal.length;
           autoResizeTextarea(e.currentTarget);
-          onChange(e.target.value, e.target.selectionStart ?? e.target.value.length, e.target.selectionEnd ?? e.target.value.length);
+          if (nextVal) {
+            // Preserve focus & cursor position when transitioning from empty placeholder to block editor
+            pendingFocusCaretRef.current = { start: s, end };
+            setEditingRange({ start: 0, end: nextVal.length });
+          }
+          onChange(nextVal, s, end);
+        }}
+        onKeyDown={(e) => {
+          if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
+            e.preventDefault();
+            if (e.shiftKey) onRedoShortcut();
+            else onUndoShortcut();
+            return;
+          }
+          if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'y') {
+            e.preventDefault();
+            onRedoShortcut();
+          }
         }}
         onFocus={(e) => {
           onSelectionChange(e.currentTarget.selectionStart ?? 0, e.currentTarget.selectionEnd ?? 0);
@@ -571,7 +644,7 @@ export function ProseMarkdownBlock({
                       block.start + (e.currentTarget.selectionEnd ?? 0)
                     );
                   }}
-                  onBlur={() => setEditingRange(null)}
+                  onBlur={handleBlockBlur}
                   onKeyDown={(e) => handleTextareaKeyDown(e, block.start, slice, block.end)}
                   className="w-full bg-transparent font-mono-code text-[12.5px] leading-[1.6] text-[var(--folio-code-ink)] focus:outline-none resize-none overflow-hidden"
                 />
@@ -584,7 +657,10 @@ export function ProseMarkdownBlock({
               key={`code-${block.start}`}
               className="rounded-2xl border border-[var(--folio-outline)] bg-[var(--folio-code-bg)] overflow-hidden"
             >
-              <div className="relative flex items-center justify-between px-3 py-1.5 bg-[var(--folio-code-header)] border-b border-[var(--folio-outline-variant)]">
+              <div
+                data-folio-lang-menu
+                className="relative flex items-center justify-between px-3 py-1.5 bg-[var(--folio-code-header)] border-b border-[var(--folio-outline-variant)]"
+              >
                 <button
                   type="button"
                   onClick={() => setLangMenuStart(langMenuStart === block.start ? null : block.start)}
@@ -597,7 +673,8 @@ export function ProseMarkdownBlock({
                   onClick={() => {
                     void navigator.clipboard?.writeText(codeBody);
                     setCopiedBlockStart(block.start);
-                    window.setTimeout(() => setCopiedBlockStart(null), 1600);
+                    if (copyTimerRef.current) window.clearTimeout(copyTimerRef.current);
+                    copyTimerRef.current = window.setTimeout(() => setCopiedBlockStart(null), 1600);
                   }}
                   className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-medium text-[var(--folio-ink-muted)] hover:bg-[var(--folio-surface-container)]"
                 >
@@ -687,7 +764,7 @@ export function ProseMarkdownBlock({
                   block.start + (e.currentTarget.selectionEnd ?? 0)
                 );
               }}
-              onBlur={() => setEditingRange(null)}
+              onBlur={handleBlockBlur}
               onKeyDown={(e) => handleTextareaKeyDown(e, block.start, slice, block.end)}
               className="w-full bg-transparent text-[15.5px] leading-[1.68] text-[var(--folio-ink)] focus:outline-none resize-none overflow-hidden rounded-lg"
             />

@@ -169,7 +169,17 @@ export function useFolioStore() {
   // Undo/Redo
   const [undoStack, setUndoStack] = useState<HistorySnapshot[]>([]);
   const [redoStack, setRedoStack] = useState<HistorySnapshot[]>([]);
+  const undoStackRef = useRef<HistorySnapshot[]>([]);
+  const redoStackRef = useRef<HistorySnapshot[]>([]);
   const lastUndoPushRef = useRef<number>(0);
+
+  // Sync refs
+  useEffect(() => {
+    undoStackRef.current = undoStack;
+  }, [undoStack]);
+  useEffect(() => {
+    redoStackRef.current = redoStack;
+  }, [redoStack]);
 
   // Table State
   const [tableRows, setTableRows] = useState<NoteTableRow[]>([]);
@@ -203,9 +213,15 @@ export function useFolioStore() {
     snackbarTimerRef.current = window.setTimeout(() => setSnackbarMessage(null), 3200);
   }, []);
 
-  // Refs for debounced auto-save
+  // Refs for debounced auto-save & race prevention
   const bodySaveTimerRef = useRef<number | null>(null);
   const titleSaveTimerRef = useRef<number | null>(null);
+  const bodyDirtyRef = useRef<boolean>(false);
+  const titleDirtyRef = useRef<boolean>(false);
+  const openNoteSeqRef = useRef<number>(0);
+  const connSeqRef = useRef<number>(0);
+  const creatingDailyRef = useRef<boolean>(false);
+  const allVaultNotesRef = useRef<NoteRef[]>([]);
   const editorSnapshotRef = useRef<{
     note: NoteRef | null;
     title: string;
@@ -223,6 +239,10 @@ export function useFolioStore() {
   });
 
   useEffect(() => {
+    allVaultNotesRef.current = allVaultNotes;
+  }, [allVaultNotes]);
+
+  useEffect(() => {
     editorSnapshotRef.current = {
       note: activeNote,
       title: editorTitle,
@@ -232,6 +252,14 @@ export function useFolioStore() {
       otherFrontmatter: editorOtherFrontmatter,
     };
   }, [activeNote, editorTitle, editorBody, editorLabels, editorCreatedDate, editorOtherFrontmatter]);
+
+  useEffect(() => {
+    return () => {
+      if (bodySaveTimerRef.current) window.clearTimeout(bodySaveTimerRef.current);
+      if (titleSaveTimerRef.current) window.clearTimeout(titleSaveTimerRef.current);
+      if (snackbarTimerRef.current) window.clearTimeout(snackbarTimerRef.current);
+    };
+  }, []);
 
   const activeVaultKey = useMemo(() => vaultPreferenceKey(activeSource), [activeSource]);
   const dailyNotesFolderPref = dailyFoldersByVault[activeVaultKey] ?? null;
@@ -272,15 +300,12 @@ export function useFolioStore() {
   );
 
   const refreshVaultDerived = useCallback(async () => {
-    const [allNotes, counts, targets] = await Promise.all([
-      repo.listAllVaultNotes(),
-      repo.loadAllBacklinkCounts(),
-      repo.loadAllMoveTargets(),
-    ]);
-    setAllVaultNotes(allNotes);
-    setBacklinkCounts(counts);
-    setMoveTargets(targets);
-    return allNotes;
+    const summary = await repo.loadVaultSummary();
+    allVaultNotesRef.current = summary.allNotes;
+    setAllVaultNotes(summary.allNotes);
+    setBacklinkCounts(summary.backlinkCounts);
+    setMoveTargets(summary.moveTargets);
+    return summary.allNotes;
   }, [repo]);
 
   const loadFolder = useCallback(
@@ -327,6 +352,10 @@ export function useFolioStore() {
 
   const initializeVaultFoldersAndState = useCallback(
     async (source: VaultSource) => {
+      bodyDirtyRef.current = false;
+      titleDirtyRef.current = false;
+      editorSnapshotRef.current.note = null;
+      openNoteSeqRef.current += 1;
       setActiveSource(source);
       setActiveNote(null);
       setNoteHistory([]);
@@ -380,8 +409,12 @@ export function useFolioStore() {
     }
     let cancelled = false;
     const handle = window.setTimeout(async () => {
-      const res = await repo.searchVault(searchQuery, selectedLabelFilters);
-      if (!cancelled) setSearchResults(res);
+      try {
+        const res = await repo.searchVault(searchQuery, selectedLabelFilters);
+        if (!cancelled) setSearchResults(res);
+      } catch {
+        // Ignore transient search failures
+      }
     }, 120);
     return () => {
       cancelled = true;
@@ -392,32 +425,46 @@ export function useFolioStore() {
   // Lazy-load Table & MindMap data on tab switch
   useEffect(() => {
     if (isBooting) return;
+    let cancelled = false;
     if (activeTab === FolioTab.TABLE) {
       setIsLoadingTable(true);
-      repo.loadTableRows().then((rows) => {
-        setTableRows(rows);
-        setIsLoadingTable(false);
-      });
+      repo
+        .loadTableRows()
+        .then((rows) => {
+          if (!cancelled) setTableRows(rows);
+        })
+        .finally(() => {
+          if (!cancelled) setIsLoadingTable(false);
+        });
     } else if (activeTab === FolioTab.MINDMAP) {
       setIsLoadingMindMap(true);
-      repo.loadMindMapGraph().then((g) => {
-        setMindMapGraph(g);
-        setIsLoadingMindMap(false);
-      });
+      repo
+        .loadMindMapGraph()
+        .then((g) => {
+          if (!cancelled) setMindMapGraph(g);
+        })
+        .finally(() => {
+          if (!cancelled) setIsLoadingMindMap(false);
+        });
     }
+    return () => {
+      cancelled = true;
+    };
   }, [activeTab, isBooting, repo]);
 
   const refreshEditorConnections = useCallback(
     async (note: NoteRef, body: string, vaultNotesList?: NoteRef[]) => {
-      const list = vaultNotesList ?? allVaultNotes;
+      const seq = ++connSeqRef.current;
+      const list = vaultNotesList ?? allVaultNotesRef.current;
       const [backlinks, outgoing] = await Promise.all([
         repo.getBacklinksForNote(note),
         repo.getOutgoingLinksForBody(body, list),
       ]);
+      if (seq !== connSeqRef.current) return;
       setActiveBacklinks(backlinks);
       setActiveOutgoingLinks(outgoing);
     },
-    [allVaultNotes, repo]
+    [repo]
   );
 
   const flushBodySave = useCallback(async (): Promise<NoteRef | null> => {
@@ -426,22 +473,39 @@ export function useFolioStore() {
       bodySaveTimerRef.current = null;
     }
     const snap = editorSnapshotRef.current;
-    if (!snap.note) return null;
+    if (!snap.note || !bodyDirtyRef.current) return snap.note;
+    bodyDirtyRef.current = false;
     setSaveStatus('saving');
-    const syncedLabels = syncReminderLabel(snap.labels, snap.body);
-    const serialized = serializeNoteDocument(
-      snap.body,
-      syncedLabels,
-      snap.otherFrontmatter,
-      snap.createdDate
-    );
-    const updated = await repo.writeNoteContent(snap.note.id, serialized);
-    setEditorLabels(updated.labels);
-    setActiveNote((prev) => (prev && prev.id === snap.note!.id ? updated : prev));
-    setSaveStatus('saved');
-    await Promise.all([loadFolder(currentFolderId), refreshVaultDerived()]);
-    return updated;
-  }, [currentFolderId, loadFolder, refreshVaultDerived, repo]);
+    try {
+      const syncedLabels = syncReminderLabel(snap.labels, snap.body);
+      const serialized = serializeNoteDocument(
+        snap.body,
+        syncedLabels,
+        snap.otherFrontmatter,
+        snap.createdDate
+      );
+      const updated = await repo.writeNoteContent(snap.note.id, serialized);
+      if (editorSnapshotRef.current.note?.id === snap.note.id) {
+        editorSnapshotRef.current.note = updated;
+        editorSnapshotRef.current.labels = updated.labels;
+        setEditorLabels(updated.labels);
+        setActiveNote((prev) => (prev && prev.id === snap.note!.id ? updated : prev));
+      }
+      if (!bodyDirtyRef.current && !titleDirtyRef.current) {
+        setSaveStatus('saved');
+      }
+      const [, refreshed] = await Promise.all([loadFolder(currentFolderId), refreshVaultDerived()]);
+      if (editorSnapshotRef.current.note?.id === updated.id && updated.id === snap.note.id) {
+        void refreshEditorConnections(updated, editorSnapshotRef.current.body, refreshed);
+      }
+      return updated;
+    } catch (err) {
+      bodyDirtyRef.current = true;
+      setSaveStatus('unsaved');
+      showMessage(err instanceof Error ? err.message : 'Failed to save note.');
+      return null;
+    }
+  }, [currentFolderId, loadFolder, refreshEditorConnections, refreshVaultDerived, repo, showMessage]);
 
   const flushTitleRename = useCallback(async (): Promise<NoteRef | null> => {
     if (titleSaveTimerRef.current) {
@@ -449,22 +513,39 @@ export function useFolioStore() {
       titleSaveTimerRef.current = null;
     }
     const snap = editorSnapshotRef.current;
-    if (!snap.note) return null;
+    if (!snap.note || !titleDirtyRef.current) return snap.note;
     const trimmed = snap.title.trim();
-    if (!trimmed || trimmed === snap.note.title) return snap.note;
-
-    setSaveStatus('saving');
-    const { note: renamed, updatedLinksCount } = await repo.renameNote(snap.note, trimmed);
-    setActiveNote((prev) => (prev && prev.id === snap.note!.id ? renamed : prev));
-    setEditorTitle(renamed.title);
-    setSaveStatus('saved');
-    if (updatedLinksCount > 0) {
-      showMessage(`Renamed & updated links in ${updatedLinksCount} note${updatedLinksCount === 1 ? '' : 's'}`);
+    if (!trimmed || trimmed === snap.note.title) {
+      titleDirtyRef.current = false;
+      if (!bodyDirtyRef.current) setSaveStatus('saved');
+      return snap.note;
     }
-    const refreshed = await refreshVaultDerived();
-    await loadFolder(currentFolderId);
-    await refreshEditorConnections(renamed, snap.body, refreshed);
-    return renamed;
+
+    titleDirtyRef.current = false;
+    setSaveStatus('saving');
+    try {
+      const { note: renamed, updatedLinksCount } = await repo.renameNote(snap.note, trimmed);
+      if (editorSnapshotRef.current.note?.id === snap.note.id) {
+        editorSnapshotRef.current.note = renamed;
+        editorSnapshotRef.current.title = renamed.title;
+        setActiveNote((prev) => (prev && prev.id === snap.note!.id ? renamed : prev));
+        setEditorTitle(renamed.title);
+      }
+      if (!bodyDirtyRef.current && !titleDirtyRef.current) setSaveStatus('saved');
+      if (updatedLinksCount > 0) {
+        showMessage(`Renamed & updated links in ${updatedLinksCount} note${updatedLinksCount === 1 ? '' : 's'}`);
+      }
+      const [, refreshed] = await Promise.all([loadFolder(currentFolderId), refreshVaultDerived()]);
+      if (editorSnapshotRef.current.note?.id === renamed.id) {
+        await refreshEditorConnections(renamed, editorSnapshotRef.current.body, refreshed);
+      }
+      return renamed;
+    } catch (err) {
+      titleDirtyRef.current = true;
+      setSaveStatus('unsaved');
+      showMessage(err instanceof Error ? err.message : 'Failed to rename note.');
+      return null;
+    }
   }, [currentFolderId, loadFolder, refreshEditorConnections, refreshVaultDerived, repo, showMessage]);
 
   const flushPendingSaves = useCallback(async () => {
@@ -472,29 +553,74 @@ export function useFolioStore() {
     await flushTitleRename();
   }, [flushBodySave, flushTitleRename]);
 
+  // Flush pending edits when user leaves tab / warns on close while dirty
+  useEffect(() => {
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden' && (bodyDirtyRef.current || titleDirtyRef.current)) {
+        void flushPendingSaves();
+      }
+    };
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      if (bodyDirtyRef.current || titleDirtyRef.current) {
+        void flushPendingSaves();
+        e.preventDefault();
+        e.returnValue = '';
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('beforeunload', onBeforeUnload);
+    };
+  }, [flushPendingSaves]);
+
   const openNote = useCallback(
     async (note: NoteRef, options?: { pushHistory?: boolean }) => {
-      if (activeNote && activeNote.id !== note.id) {
+      const seq = ++openNoteSeqRef.current;
+      const current = editorSnapshotRef.current.note;
+      if (current && current.id !== note.id) {
         await flushPendingSaves();
+        if (seq !== openNoteSeqRef.current) return;
         if (options?.pushHistory) {
-          setNoteHistory((prev) => [activeNote, ...prev.filter((n) => n.id !== activeNote.id)].slice(0, MAX_NOTE_HISTORY));
+          setNoteHistory((prev) => [current, ...prev.filter((n) => n.id !== current.id)].slice(0, MAX_NOTE_HISTORY));
         }
       }
-      const raw = await repo.readNoteContent(note.id);
-      const parsed = parseNoteDocument(raw);
-      setActiveNote(note);
-      setEditorTitle(note.title);
-      setEditorBody(parsed.body);
-      setEditorLabels(parsed.labels);
-      setEditorCreatedDate(parsed.createdDate);
-      setEditorOtherFrontmatter(parsed.otherFrontmatterLines);
-      setSaveStatus('saved');
-      setUndoStack([]);
-      setRedoStack([]);
-      lastUndoPushRef.current = 0;
-      await refreshEditorConnections(note, parsed.body);
+      try {
+        const raw = await repo.readNoteContent(note.id);
+        if (seq !== openNoteSeqRef.current) return;
+        const parsed = parseNoteDocument(raw);
+        bodyDirtyRef.current = false;
+        titleDirtyRef.current = false;
+        editorSnapshotRef.current = {
+          note,
+          title: note.title,
+          body: parsed.body,
+          labels: parsed.labels,
+          createdDate: parsed.createdDate,
+          otherFrontmatter: parsed.otherFrontmatterLines,
+        };
+        undoStackRef.current = [];
+        redoStackRef.current = [];
+        lastUndoPushRef.current = 0;
+
+        setActiveNote(note);
+        setEditorTitle(note.title);
+        setEditorBody(parsed.body);
+        setEditorLabels(parsed.labels);
+        setEditorCreatedDate(parsed.createdDate);
+        setEditorOtherFrontmatter(parsed.otherFrontmatterLines);
+        setSaveStatus('saved');
+        setUndoStack([]);
+        setRedoStack([]);
+        await refreshEditorConnections(note, parsed.body);
+      } catch (err) {
+        if (seq === openNoteSeqRef.current) {
+          showMessage(err instanceof Error ? err.message : 'Failed to open note.');
+        }
+      }
     },
-    [activeNote, flushPendingSaves, refreshEditorConnections, repo]
+    [flushPendingSaves, refreshEditorConnections, repo, showMessage]
   );
 
   const navigateBackNoteHistory = useCallback(async () => {
@@ -506,6 +632,9 @@ export function useFolioStore() {
 
   const closeEditor = useCallback(async () => {
     await flushPendingSaves();
+    openNoteSeqRef.current += 1;
+    bodyDirtyRef.current = false;
+    titleDirtyRef.current = false;
     setActiveNote(null);
     setNoteHistory([]);
     if (activeTab === FolioTab.TABLE) setTableRows(await repo.loadTableRows());
@@ -514,19 +643,30 @@ export function useFolioStore() {
 
   const updateEditorBody = useCallback(
     (nextBody: string, options?: { skipUndo?: boolean }) => {
+      if (nextBody === editorSnapshotRef.current.body && options?.skipUndo !== true) {
+        return;
+      }
       if (!options?.skipUndo) {
         const now = Date.now();
-        setUndoStack((prev) => {
-          const shouldCoalesce = prev.length > 0 && now - lastUndoPushRef.current < UNDO_GROUP_MS;
-          lastUndoPushRef.current = now;
-          if (shouldCoalesce) return prev;
+        const prev = undoStackRef.current;
+        const shouldCoalesce = prev.length > 0 && now - lastUndoPushRef.current < UNDO_GROUP_MS;
+        lastUndoPushRef.current = now;
+        if (!shouldCoalesce) {
           const next = [...prev, { text: editorSnapshotRef.current.body, ts: now }];
-          return next.length > MAX_UNDO_HISTORY ? next.slice(next.length - MAX_UNDO_HISTORY) : next;
-        });
-        setRedoStack([]);
+          const trimmed = next.length > MAX_UNDO_HISTORY ? next.slice(next.length - MAX_UNDO_HISTORY) : next;
+          undoStackRef.current = trimmed;
+          setUndoStack(trimmed);
+        }
+        if (redoStackRef.current.length > 0) {
+          redoStackRef.current = [];
+          setRedoStack([]);
+        }
       }
-      setEditorBody(nextBody);
       const nextLabels = syncReminderLabel(editorSnapshotRef.current.labels, nextBody);
+      editorSnapshotRef.current.body = nextBody;
+      editorSnapshotRef.current.labels = nextLabels;
+      bodyDirtyRef.current = true;
+      setEditorBody(nextBody);
       setEditorLabels(nextLabels);
       setSaveStatus('unsaved');
       if (bodySaveTimerRef.current) window.clearTimeout(bodySaveTimerRef.current);
@@ -538,33 +678,45 @@ export function useFolioStore() {
   );
 
   const undoEditor = useCallback(() => {
-    setUndoStack((prev) => {
-      if (prev.length === 0) return prev;
-      const last = prev[prev.length - 1];
-      setRedoStack((r) => [...r, { text: editorSnapshotRef.current.body, ts: Date.now() }].slice(-MAX_UNDO_HISTORY));
-      updateEditorBody(last.text, { skipUndo: true });
-      return prev.slice(0, -1);
-    });
+    const prev = undoStackRef.current;
+    if (prev.length === 0) return;
+    const last = prev[prev.length - 1];
+    const nextUndo = prev.slice(0, -1);
+    const nextRedo = [...redoStackRef.current, { text: editorSnapshotRef.current.body, ts: Date.now() }].slice(-MAX_UNDO_HISTORY);
+    undoStackRef.current = nextUndo;
+    redoStackRef.current = nextRedo;
+    setUndoStack(nextUndo);
+    setRedoStack(nextRedo);
+    lastUndoPushRef.current = 0;
+    updateEditorBody(last.text, { skipUndo: true });
   }, [updateEditorBody]);
 
   const redoEditor = useCallback(() => {
-    setRedoStack((prev) => {
-      if (prev.length === 0) return prev;
-      const last = prev[prev.length - 1];
-      setUndoStack((u) => [...u, { text: editorSnapshotRef.current.body, ts: Date.now() }].slice(-MAX_UNDO_HISTORY));
-      updateEditorBody(last.text, { skipUndo: true });
-      return prev.slice(0, -1);
-    });
+    const prev = redoStackRef.current;
+    if (prev.length === 0) return;
+    const last = prev[prev.length - 1];
+    const nextRedo = prev.slice(0, -1);
+    const nextUndo = [...undoStackRef.current, { text: editorSnapshotRef.current.body, ts: Date.now() }].slice(-MAX_UNDO_HISTORY);
+    redoStackRef.current = nextRedo;
+    undoStackRef.current = nextUndo;
+    setRedoStack(nextRedo);
+    setUndoStack(nextUndo);
+    lastUndoPushRef.current = 0;
+    updateEditorBody(last.text, { skipUndo: true });
   }, [updateEditorBody]);
 
   const updateEditorTitle = useCallback(
     (nextTitle: string) => {
+      editorSnapshotRef.current.title = nextTitle;
+      titleDirtyRef.current = nextTitle.trim() !== (editorSnapshotRef.current.note?.title ?? '');
       setEditorTitle(nextTitle);
-      setSaveStatus('unsaved');
+      setSaveStatus(titleDirtyRef.current || bodyDirtyRef.current ? 'unsaved' : 'saved');
       if (titleSaveTimerRef.current) window.clearTimeout(titleSaveTimerRef.current);
-      titleSaveTimerRef.current = window.setTimeout(() => {
-        void flushTitleRename();
-      }, TITLE_AUTOSAVE_MS);
+      if (titleDirtyRef.current) {
+        titleSaveTimerRef.current = window.setTimeout(() => {
+          void flushTitleRename();
+        }, TITLE_AUTOSAVE_MS);
+      }
     },
     [flushTitleRename]
   );
@@ -587,35 +739,43 @@ export function useFolioStore() {
 
   const openOrCreateDailyNote = useCallback(
     async (day: CalendarDay = todayCalendarDay()) => {
-      await flushPendingSaves();
-      const iso = dayKey(day);
-      const dailyFolder = await repo.ensureDailyNotesFolder();
-      const existing = allVaultNotes.find(
-        (n) =>
-          n.labels.some((l) => l.toLowerCase() === DAILY_NOTE_LABEL) &&
-          (n.createdDate === iso || n.title === iso)
-      );
-      if (existing) {
-        await openNote(existing, { pushHistory: Boolean(activeNote) });
-        return;
-      }
+      if (creatingDailyRef.current) return;
+      creatingDailyRef.current = true;
+      try {
+        await flushPendingSaves();
+        const iso = dayKey(day);
+        const dailyFolder = await repo.ensureDailyNotesFolder();
+        const latestNotes = allVaultNotesRef.current;
+        const existing = latestNotes.find(
+          (n) =>
+            n.labels.some((l) => l.toLowerCase() === DAILY_NOTE_LABEL) &&
+            (n.createdDate === iso || n.title === iso)
+        );
+        if (existing) {
+          await openNote(existing, { pushHistory: Boolean(editorSnapshotRef.current.note) });
+          setCalendarMonth(dayToMonth(day));
+          setSelectedCalendarDay(day);
+          return;
+        }
 
-      // Check if user has a Daily Journal template
-      const journalTmpl = templateNotes.find((t) => t.title.toLowerCase() === 'daily journal');
-      let bodyTemplate = '';
-      if (journalTmpl) {
-        const rawTmpl = await repo.readNoteContent(journalTmpl.id);
-        bodyTemplate = parseNoteDocument(rawTmpl).body;
+        // Check if user has a Daily Journal template
+        const journalTmpl = templateNotes.find((t) => t.title.toLowerCase() === 'daily journal');
+        let bodyTemplate = '';
+        if (journalTmpl) {
+          const rawTmpl = await repo.readNoteContent(journalTmpl.id);
+          bodyTemplate = parseNoteDocument(rawTmpl).body;
+        }
+        const content = repo.buildDailyNoteContent(iso, bodyTemplate);
+        const created = await repo.createNote(dailyFolder.folderId, iso, content);
+        await Promise.all([refreshVaultDerived(), loadFolder(currentFolderId)]);
+        await openNote(created, { pushHistory: Boolean(editorSnapshotRef.current.note) });
+        setCalendarMonth(dayToMonth(day));
+        setSelectedCalendarDay(day);
+      } finally {
+        creatingDailyRef.current = false;
       }
-      const content = repo.buildDailyNoteContent(iso, bodyTemplate);
-      const created = await repo.createNote(dailyFolder.folderId, iso, content);
-      await refreshVaultDerived();
-      await loadFolder(currentFolderId);
-      await openNote(created, { pushHistory: Boolean(activeNote) });
-      setCalendarMonth(dayToMonth(day));
-      setSelectedCalendarDay(day);
     },
-    [activeNote, allVaultNotes, currentFolderId, flushPendingSaves, loadFolder, openNote, refreshVaultDerived, repo, templateNotes]
+    [currentFolderId, flushPendingSaves, loadFolder, openNote, refreshVaultDerived, repo, templateNotes]
   );
 
   const openOrCreateNoteByTitle = useCallback(
@@ -623,7 +783,7 @@ export function useFolioStore() {
       const clean = rawTitle.trim();
       if (!clean) return;
       const norm = normalizeWikiTitle(clean);
-      const existing = allVaultNotes.find((n) => normalizeWikiTitle(n.title) === norm);
+      const existing = allVaultNotesRef.current.find((n) => normalizeWikiTitle(n.title) === norm);
       if (existing) {
         await openNote(existing, { pushHistory: true });
         return;
@@ -631,12 +791,11 @@ export function useFolioStore() {
       await flushPendingSaves();
       const content = serializeNoteDocument('', [], [], dayKey(todayCalendarDay()));
       const created = await repo.createNote(currentFolderId, clean, content);
-      await refreshVaultDerived();
-      await loadFolder(currentFolderId);
+      await Promise.all([refreshVaultDerived(), loadFolder(currentFolderId)]);
       await openNote(created, { pushHistory: true });
       showMessage(`Created note "${created.title}"`);
     },
-    [allVaultNotes, currentFolderId, flushPendingSaves, loadFolder, openNote, refreshVaultDerived, repo, showMessage]
+    [currentFolderId, flushPendingSaves, loadFolder, openNote, refreshVaultDerived, repo, showMessage]
   );
 
   const createFolderAction = useCallback(
@@ -651,91 +810,168 @@ export function useFolioStore() {
 
   const renameFolderAction = useCallback(
     async (folder: FolderRef, newName: string) => {
-      const renamed = await repo.renameFolder(folder, newName);
-      await loadFolder(currentFolderId);
-      await refreshVaultDerived();
-      showMessage(`Renamed to "${renamed.name}"`);
+      try {
+        await flushPendingSaves();
+        const renamed = await repo.renameFolder(folder, newName);
+        const prefix = `${folder.id}/`;
+        let nextFolderId = currentFolderId;
+        if (currentFolderId === folder.id) nextFolderId = renamed.id;
+        else if (currentFolderId.startsWith(prefix)) nextFolderId = `${renamed.id}/${currentFolderId.slice(prefix.length)}`;
+        if (templateFolderId === folder.id) setTemplateFolderId(renamed.id);
+        else if (templateFolderId && templateFolderId.startsWith(prefix)) {
+          setTemplateFolderId(`${renamed.id}/${templateFolderId.slice(prefix.length)}`);
+        }
+        const curNote = editorSnapshotRef.current.note;
+        if (curNote && (curNote.parentFolderId === folder.id || curNote.parentFolderId.startsWith(prefix))) {
+          const nextParent =
+            curNote.parentFolderId === folder.id
+              ? renamed.id
+              : `${renamed.id}/${curNote.parentFolderId.slice(prefix.length)}`;
+          const nextNote: NoteRef = {
+            ...curNote,
+            parentFolderId: nextParent,
+            id: `${nextParent}/${curNote.fileName}`,
+            folderDisplayName: nextParent.split('/').pop() || curNote.folderDisplayName,
+          };
+          editorSnapshotRef.current.note = nextNote;
+          setActiveNote(nextNote);
+        }
+        setDailyFoldersByVault(loadDailyFoldersByVault());
+        await Promise.all([loadFolder(nextFolderId), refreshVaultDerived()]);
+        showMessage(`Renamed to "${renamed.name}"`);
+      } catch (err) {
+        showMessage(err instanceof Error ? err.message : 'Failed to rename folder.');
+      }
     },
-    [currentFolderId, loadFolder, refreshVaultDerived, repo, showMessage]
+    [currentFolderId, flushPendingSaves, loadFolder, refreshVaultDerived, repo, showMessage, templateFolderId]
   );
 
   const deleteFolderAction = useCallback(
     async (folder: FolderRef) => {
-      await repo.deleteFolder(folder);
-      if (activeNote && (activeNote.parentFolderId === folder.id || activeNote.parentFolderId.startsWith(`${folder.id}/`))) {
-        setActiveNote(null);
+      try {
+        await repo.deleteFolder(folder);
+        const prefix = `${folder.id}/`;
+        const curNote = editorSnapshotRef.current.note;
+        if (curNote && (curNote.parentFolderId === folder.id || curNote.parentFolderId.startsWith(prefix))) {
+          bodyDirtyRef.current = false;
+          titleDirtyRef.current = false;
+          setActiveNote(null);
+          setNoteHistory([]);
+        }
+        const nextFolderId =
+          currentFolderId === folder.id || currentFolderId.startsWith(prefix) ? LOCAL_ROOT_ID : currentFolderId;
+        await Promise.all([loadFolder(nextFolderId), refreshVaultDerived()]);
+        if (activeTab === FolioTab.TABLE) setTableRows(await repo.loadTableRows());
+        if (activeTab === FolioTab.MINDMAP) setMindMapGraph(await repo.loadMindMapGraph());
+        showMessage(`Deleted folder "${folder.name}"`);
+      } catch (err) {
+        showMessage(err instanceof Error ? err.message : 'Failed to delete folder.');
       }
-      await loadFolder(currentFolderId);
-      await refreshVaultDerived();
-      showMessage(`Deleted folder "${folder.name}"`);
     },
-    [activeNote, currentFolderId, loadFolder, refreshVaultDerived, repo, showMessage]
+    [activeTab, currentFolderId, loadFolder, refreshVaultDerived, repo, showMessage]
   );
 
   const renameNoteAction = useCallback(
     async (note: NoteRef, newTitle: string) => {
-      const { note: renamed, updatedLinksCount } = await repo.renameNote(note, newTitle);
-      if (activeNote?.id === note.id) {
-        setActiveNote(renamed);
-        setEditorTitle(renamed.title);
+      try {
+        if (editorSnapshotRef.current.note?.id === note.id) {
+          await flushBodySave();
+        }
+        const { note: renamed, updatedLinksCount } = await repo.renameNote(note, newTitle);
+        if (editorSnapshotRef.current.note?.id === note.id) {
+          editorSnapshotRef.current.note = renamed;
+          editorSnapshotRef.current.title = renamed.title;
+          titleDirtyRef.current = false;
+          setActiveNote(renamed);
+          setEditorTitle(renamed.title);
+        }
+        await Promise.all([loadFolder(currentFolderId), refreshVaultDerived()]);
+        if (activeTab === FolioTab.TABLE) setTableRows(await repo.loadTableRows());
+        if (activeTab === FolioTab.MINDMAP) setMindMapGraph(await repo.loadMindMapGraph());
+        showMessage(
+          updatedLinksCount > 0
+            ? `Renamed & updated ${updatedLinksCount} linked note${updatedLinksCount === 1 ? '' : 's'}`
+            : `Renamed to "${renamed.title}"`
+        );
+      } catch (err) {
+        showMessage(err instanceof Error ? err.message : 'Failed to rename note.');
       }
-      await loadFolder(currentFolderId);
-      await refreshVaultDerived();
-      if (activeTab === FolioTab.TABLE) setTableRows(await repo.loadTableRows());
-      if (activeTab === FolioTab.MINDMAP) setMindMapGraph(await repo.loadMindMapGraph());
-      showMessage(
-        updatedLinksCount > 0
-          ? `Renamed & updated ${updatedLinksCount} linked note${updatedLinksCount === 1 ? '' : 's'}`
-          : `Renamed to "${renamed.title}"`
-      );
     },
-    [activeNote, activeTab, currentFolderId, loadFolder, refreshVaultDerived, repo, showMessage]
+    [activeTab, currentFolderId, flushBodySave, loadFolder, refreshVaultDerived, repo, showMessage]
   );
 
   const moveNoteAction = useCallback(
     async (note: NoteRef, targetFolderId: string) => {
-      const moved = await repo.moveNote(note, targetFolderId);
-      if (activeNote?.id === note.id) setActiveNote(moved);
-      await loadFolder(currentFolderId);
-      await refreshVaultDerived();
-      if (activeTab === FolioTab.TABLE) setTableRows(await repo.loadTableRows());
-      showMessage(`Moved "${moved.title}" to ${moved.folderDisplayName}`);
+      try {
+        if (editorSnapshotRef.current.note?.id === note.id) {
+          await flushPendingSaves();
+        }
+        const moved = await repo.moveNote(note, targetFolderId);
+        if (editorSnapshotRef.current.note?.id === note.id) {
+          editorSnapshotRef.current.note = moved;
+          setActiveNote(moved);
+        }
+        await Promise.all([loadFolder(currentFolderId), refreshVaultDerived()]);
+        if (activeTab === FolioTab.TABLE) setTableRows(await repo.loadTableRows());
+        showMessage(`Moved "${moved.title}" to ${moved.folderDisplayName}`);
+      } catch (err) {
+        showMessage(err instanceof Error ? err.message : 'Failed to move note.');
+      }
     },
-    [activeNote, activeTab, currentFolderId, loadFolder, refreshVaultDerived, repo, showMessage]
+    [activeTab, currentFolderId, flushPendingSaves, loadFolder, refreshVaultDerived, repo, showMessage]
   );
 
   const deleteNoteAction = useCallback(
     async (note: NoteRef) => {
-      await repo.deleteNote(note.id);
-      if (activeNote?.id === note.id) {
-        setActiveNote(null);
-        setNoteHistory([]);
+      try {
+        if (bodySaveTimerRef.current && editorSnapshotRef.current.note?.id === note.id) {
+          window.clearTimeout(bodySaveTimerRef.current);
+          bodySaveTimerRef.current = null;
+        }
+        if (titleSaveTimerRef.current && editorSnapshotRef.current.note?.id === note.id) {
+          window.clearTimeout(titleSaveTimerRef.current);
+          titleSaveTimerRef.current = null;
+        }
+        await repo.deleteNote(note.id);
+        if (editorSnapshotRef.current.note?.id === note.id) {
+          bodyDirtyRef.current = false;
+          titleDirtyRef.current = false;
+          setActiveNote(null);
+          setNoteHistory([]);
+        }
+        await Promise.all([loadFolder(currentFolderId), refreshVaultDerived()]);
+        if (activeTab === FolioTab.TABLE) setTableRows(await repo.loadTableRows());
+        if (activeTab === FolioTab.MINDMAP) setMindMapGraph(await repo.loadMindMapGraph());
+        showMessage(`Deleted "${note.title}"`);
+      } catch (err) {
+        showMessage(err instanceof Error ? err.message : 'Failed to delete note.');
       }
-      await loadFolder(currentFolderId);
-      await refreshVaultDerived();
-      if (activeTab === FolioTab.TABLE) setTableRows(await repo.loadTableRows());
-      if (activeTab === FolioTab.MINDMAP) setMindMapGraph(await repo.loadMindMapGraph());
-      showMessage(`Deleted "${note.title}"`);
     },
-    [activeNote, activeTab, currentFolderId, loadFolder, refreshVaultDerived, repo, showMessage]
+    [activeTab, currentFolderId, loadFolder, refreshVaultDerived, repo, showMessage]
   );
 
   const updateNoteLabels = useCallback(
     async (note: NoteRef, nextLabels: string[]) => {
+      if (editorSnapshotRef.current.note?.id === note.id) {
+        // Save with latest in-memory body so toggling a label never overwrites recent typing
+        const snap = editorSnapshotRef.current;
+        const synced = syncReminderLabel(nextLabels, snap.body);
+        snap.labels = synced;
+        setEditorLabels(synced);
+        bodyDirtyRef.current = true;
+        const updated = await flushBodySave();
+        if (updated && activeTab === FolioTab.TABLE) setTableRows(await repo.loadTableRows());
+        return;
+      }
       const raw = await repo.readNoteContent(note.id);
       const parsed = parseNoteDocument(raw);
       const synced = syncReminderLabel(nextLabels, parsed.body);
       const serialized = serializeNoteDocument(parsed.body, synced, parsed.otherFrontmatterLines, parsed.createdDate);
-      const updated = await repo.writeNoteContent(note.id, serialized);
-      if (activeNote?.id === note.id) {
-        setActiveNote(updated);
-        setEditorLabels(updated.labels);
-      }
-      await loadFolder(currentFolderId);
-      await refreshVaultDerived();
+      await repo.writeNoteContent(note.id, serialized);
+      await Promise.all([loadFolder(currentFolderId), refreshVaultDerived()]);
       if (activeTab === FolioTab.TABLE) setTableRows(await repo.loadTableRows());
     },
-    [activeNote, activeTab, currentFolderId, loadFolder, refreshVaultDerived, repo]
+    [activeTab, currentFolderId, flushBodySave, loadFolder, refreshVaultDerived, repo]
   );
 
   const addCustomLabel = useCallback(

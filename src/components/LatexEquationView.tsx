@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { memo, useMemo } from 'react';
 import { parseLatex, type AccentKind, type LatexNode } from '../markdown/latexParser';
 
 interface LatexEquationViewProps {
@@ -274,7 +274,11 @@ function renderNode(node: LatexNode, fontSize: number, key: string): React.React
   }
 }
 
-export function LatexEquationView({ latex, size = 'md', className = '' }: LatexEquationViewProps) {
+export const LatexEquationView = memo(function LatexEquationView({
+  latex,
+  size = 'md',
+  className = '',
+}: LatexEquationViewProps) {
   const ast = useMemo(() => parseLatex(latex), [latex]);
   const fontSize = SIZE_MAP[size];
 
@@ -293,4 +297,4 @@ export function LatexEquationView({ latex, size = 'md', className = '' }: LatexE
       {renderNode(ast, fontSize, 'root')}
     </span>
   );
-}
+});

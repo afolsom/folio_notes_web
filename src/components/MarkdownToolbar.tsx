@@ -92,7 +92,10 @@ export function MarkdownFormattingToolbar({
   const currentCodeMeta = codeLanguageFromTag(activeState.codeBlockLanguage);
 
   return (
-    <div className="shrink-0 border-t border-[var(--folio-outline-variant)] bg-[var(--folio-surface-low)]/95 backdrop-blur-xs">
+    <div
+      data-folio-toolbar
+      className="shrink-0 border-t border-[var(--folio-outline-variant)] bg-[var(--folio-surface-low)]/95 backdrop-blur-xs"
+    >
       {/* Contextual Strip 1: Wiki-link Autocomplete */}
       {activeState.activeWikiLinkQuery && (
         <div className="flex items-center gap-1.5 px-3 py-1.5 border-b border-[var(--folio-outline-variant)] overflow-x-auto no-scrollbar bg-[var(--folio-wikilink-bg)]/45">

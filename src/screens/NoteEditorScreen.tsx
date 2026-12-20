@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   CheckCircle2,
@@ -44,8 +44,11 @@ import { MarkdownDatePickerDialog } from '../components/MarkdownDatePickerDialog
 import { MarkdownFormattingToolbar } from '../components/MarkdownToolbar';
 import { ProseMarkdownBlock } from '../components/ProseMarkdownBlock';
 import { TemplatePickerSheet } from '../components/TemplateComponents';
-import { VisualMathEditorSheet } from '../components/VisualMathEditorSheet';
 import { WebLinkEditorSheet } from '../components/WebLinkEditorSheet';
+
+const VisualMathEditorSheet = lazy(() =>
+  import('../components/VisualMathEditorSheet').then((m) => ({ default: m.VisualMathEditorSheet }))
+);
 
 export function NoteEditorScreen({
   store,
@@ -63,6 +66,10 @@ export function NoteEditorScreen({
   const [pendingSelection, setPendingSelection] = useState<{ start: number; end: number; nonce: number } | null>(null);
   const [activeTableCell, setActiveTableCell] = useState<ActiveMarkdownTableCell | null>(null);
   const nonceRef = useRef(0);
+  const bodyRef = useRef(store.editorBody);
+  const selectionRef = useRef(selection);
+  bodyRef.current = store.editorBody;
+  selectionRef.current = selection;
 
   // Modals
   const [showLabels, setShowLabels] = useState(false);
@@ -87,12 +94,47 @@ export function NoteEditorScreen({
     rangeEnd: 0,
   });
 
+  // Reset editor-local UI state whenever active note changes
+  useEffect(() => {
+    setSelection({ start: 0, end: 0 });
+    setPendingSelection(null);
+    setActiveTableCell(null);
+    setShowLabels(false);
+    setShowTemplates(false);
+    setShowBacklinks(false);
+    setWikiLinkDraft(null);
+    setWebLinkDraft(null);
+    setDateDraft(null);
+    setMathModal({
+      open: false,
+      latex: '',
+      isBlock: false,
+      isEditingExisting: false,
+      rangeStart: 0,
+      rangeEnd: 0,
+    });
+  }, [note?.id]);
+
   const segments = useMemo(() => parseDocumentSegments(store.editorBody), [store.editorBody]);
   const wordCount = useMemo(() => countMarkdownWords(store.editorBody), [store.editorBody]);
   const activeFormatting = useMemo(
     () => computeActiveFormattingState(store.editorBody, selection.start),
     [store.editorBody, selection.start]
   );
+
+  // Pick a single matching segment for pendingSelection so boundary offsets don't fire twice
+  const pendingSegmentIndex = useMemo(() => {
+    if (!pendingSelection) return -1;
+    let bestIdx = -1;
+    for (const seg of segments) {
+      if (seg.kind !== 'prose') continue;
+      if (pendingSelection.start >= seg.startOffset && pendingSelection.end <= seg.endOffset) {
+        bestIdx = seg.segmentIndex;
+        if (seg.text.length > 0) break;
+      }
+    }
+    return bestIdx;
+  }, [pendingSelection, segments]);
 
   const pushSelection = useCallback((start: number, end: number) => {
     nonceRef.current += 1;
@@ -102,31 +144,35 @@ export function NoteEditorScreen({
 
   const handleAction = useCallback(
     (action: MarkdownAction) => {
-      const res = applyMarkdownAction(store.editorBody, selection.start, selection.end, action);
+      const sel = selectionRef.current;
+      const res = applyMarkdownAction(bodyRef.current, sel.start, sel.end, action);
       store.updateEditorBody(res.text);
       pushSelection(res.selStart, res.selEnd);
     },
-    [store, selection, pushSelection]
+    [store, pushSelection]
   );
 
   const handleSelectCodeLang = useCallback(
     (languageId: string) => {
-      const res = applyCodeBlockWithLanguage(store.editorBody, selection.start, selection.end, languageId);
+      const sel = selectionRef.current;
+      const res = applyCodeBlockWithLanguage(bodyRef.current, sel.start, sel.end, languageId);
       store.updateEditorBody(res.text);
       pushSelection(res.selStart, res.selEnd);
     },
-    [store, selection, pushSelection]
+    [store, pushSelection]
   );
 
   const handleInsertTable = useCallback(() => {
-    const res = insertStarterTable(store.editorBody, selection.start, selection.end, 2, 1);
+    const sel = selectionRef.current;
+    const res = insertStarterTable(bodyRef.current, sel.start, sel.end, 2, 1);
     store.updateEditorBody(res.text);
     setActiveTableCell(res.focusCell);
     pushSelection(res.cursor, res.cursor);
-  }, [store, selection, pushSelection]);
+  }, [store, pushSelection]);
 
   const handleOpenMathEditor = useCallback(() => {
     const active = activeFormatting.activeMath;
+    const sel = selectionRef.current;
     if (active) {
       setMathModal({
         open: true,
@@ -138,34 +184,35 @@ export function NoteEditorScreen({
       });
     } else {
       const selectedLatex =
-        selection.start !== selection.end ? store.editorBody.slice(selection.start, selection.end).trim() : '';
+        sel.start !== sel.end ? bodyRef.current.slice(sel.start, sel.end).trim() : '';
       setMathModal({
         open: true,
         latex: selectedLatex,
         isBlock: false,
         isEditingExisting: false,
-        rangeStart: selection.start,
-        rangeEnd: selection.end,
+        rangeStart: sel.start,
+        rangeEnd: sel.end,
       });
     }
-  }, [activeFormatting.activeMath, selection, store.editorBody]);
+  }, [activeFormatting.activeMath]);
 
   const handleApplyMath = useCallback(
     (latex: string, isBlock: boolean) => {
       const clean = latex.trim();
       if (!clean) return;
+      const curBody = bodyRef.current;
       if (mathModal.isEditingExisting) {
         const rep = isBlock ? `$$\n${clean}\n$$` : `$${clean.replace(/\n/g, ' ')}$`;
         const next =
-          store.editorBody.slice(0, mathModal.rangeStart) +
+          curBody.slice(0, mathModal.rangeStart) +
           rep +
-          store.editorBody.slice(mathModal.rangeEnd);
+          curBody.slice(mathModal.rangeEnd);
         store.updateEditorBody(next);
         const c = mathModal.rangeStart + rep.length;
         pushSelection(c, c);
       } else {
         const res = replaceOrInsertMathEquation(
-          store.editorBody,
+          curBody,
           mathModal.rangeStart,
           mathModal.rangeEnd,
           clean,
@@ -180,20 +227,49 @@ export function NoteEditorScreen({
 
   const handlePickWikiSuggestion = useCallback(
     (target: NoteRef) => {
-      const res = insertOrCompleteWikiLink(store.editorBody, selection.start, selection.end, target.title);
+      const sel = selectionRef.current;
+      const res = insertOrCompleteWikiLink(bodyRef.current, sel.start, sel.end, target.title);
       store.updateEditorBody(res.text);
       pushSelection(res.cursor, res.cursor);
     },
-    [store, selection, pushSelection]
+    [store, pushSelection]
   );
 
   const handleCreateWikiSuggestion = useCallback(
     (title: string) => {
-      const res = insertOrCompleteWikiLink(store.editorBody, selection.start, selection.end, title);
+      const sel = selectionRef.current;
+      const res = insertOrCompleteWikiLink(bodyRef.current, sel.start, sel.end, title);
       store.updateEditorBody(res.text);
       pushSelection(res.cursor, res.cursor);
     },
-    [store, selection, pushSelection]
+    [store, pushSelection]
+  );
+
+  const handleEditorKeyDown = useCallback(
+    (e: React.KeyboardEvent<HTMLDivElement>) => {
+      if (!(e.metaKey || e.ctrlKey) || e.altKey) return;
+      const key = e.key.toLowerCase();
+      if (key === 's') {
+        e.preventDefault();
+        void store.flushPendingSaves().then(() => store.showMessage('Saved'));
+        return;
+      }
+      const target = e.target as HTMLElement | null;
+      if (target?.tagName === 'TEXTAREA') {
+        if (key === 'b' && !e.shiftKey) {
+          e.preventDefault();
+          handleAction('BOLD');
+        } else if (key === 'i' && !e.shiftKey) {
+          e.preventDefault();
+          handleAction('ITALIC');
+        } else if (key === 'k' && !e.shiftKey) {
+          e.preventDefault();
+          const sel = selectionRef.current;
+          setWebLinkDraft(prepareWebLinkDraft(bodyRef.current, sel.start, sel.end));
+        }
+      }
+    },
+    [handleAction, store]
   );
 
   if (!note) return null;
@@ -202,7 +278,10 @@ export function NoteEditorScreen({
   const totalConnections = store.activeBacklinks.length + store.activeOutgoingLinks.length;
 
   return (
-    <div className="flex flex-col h-full bg-[var(--folio-surface-lowest)] text-[var(--folio-ink)]">
+    <div
+      onKeyDown={handleEditorKeyDown}
+      className="flex flex-col h-full bg-[var(--folio-surface-lowest)] text-[var(--folio-ink)]"
+    >
       {/* Top Bar */}
       <header className="shrink-0 h-14 px-3 flex items-center justify-between gap-2 border-b border-[var(--folio-outline-variant)] bg-[var(--folio-paper)]/75 backdrop-blur-xs">
         <div className="flex items-center gap-1.5 min-w-0">
@@ -378,40 +457,40 @@ export function NoteEditorScreen({
                       activeCell={activeTableCell}
                       onFocusCell={setActiveTableCell}
                       onChangeCell={(row, col, val) => {
-                        const res = updateTableCell(store.editorBody, table.startOffset, row, col, val);
+                        const res = updateTableCell(bodyRef.current, table.startOffset, row, col, val);
                         store.updateEditorBody(res.text);
                         setActiveTableCell(res.focusCell);
                       }}
                       onAddRow={(afterRow) => {
-                        const res = insertTableRow(store.editorBody, table.startOffset, afterRow);
+                        const res = insertTableRow(bodyRef.current, table.startOffset, afterRow);
                         store.updateEditorBody(res.text);
                         setActiveTableCell(res.focusCell);
                       }}
                       onDeleteRow={(row) => {
-                        const res = deleteTableRow(store.editorBody, table.startOffset, row);
+                        const res = deleteTableRow(bodyRef.current, table.startOffset, row);
                         store.updateEditorBody(res.text);
                         setActiveTableCell(res.focusCell);
                       }}
                       onAddColumn={(afterCol) => {
                         const activeRow = activeTableCell?.tableStartOffset === table.startOffset ? activeTableCell.rowIndex : 0;
-                        const res = insertTableColumn(store.editorBody, table.startOffset, afterCol, activeRow);
+                        const res = insertTableColumn(bodyRef.current, table.startOffset, afterCol, activeRow);
                         store.updateEditorBody(res.text);
                         setActiveTableCell(res.focusCell);
                       }}
                       onDeleteColumn={(col) => {
                         const activeRow = activeTableCell?.tableStartOffset === table.startOffset ? activeTableCell.rowIndex : 0;
-                        const res = deleteTableColumn(store.editorBody, table.startOffset, col, activeRow);
+                        const res = deleteTableColumn(bodyRef.current, table.startOffset, col, activeRow);
                         store.updateEditorBody(res.text);
                         setActiveTableCell(res.focusCell);
                       }}
                       onSetAlignment={(col, align: TableColumnAlignment) => {
                         const activeRow = activeTableCell?.tableStartOffset === table.startOffset ? activeTableCell.rowIndex : 0;
-                        const res = setTableColumnAlignment(store.editorBody, table.startOffset, col, align, activeRow);
+                        const res = setTableColumnAlignment(bodyRef.current, table.startOffset, col, align, activeRow);
                         store.updateEditorBody(res.text);
                         setActiveTableCell(res.focusCell);
                       }}
                       onDeleteTable={() => {
-                        const res = deleteMarkdownTable(store.editorBody, table.startOffset);
+                        const res = deleteMarkdownTable(bodyRef.current, table.startOffset);
                         store.updateEditorBody(res.text);
                         setActiveTableCell(null);
                       }}
@@ -420,9 +499,7 @@ export function NoteEditorScreen({
                 }
 
                 const segPending =
-                  pendingSelection &&
-                  pendingSelection.start >= seg.startOffset &&
-                  pendingSelection.end <= seg.endOffset
+                  pendingSelection && seg.segmentIndex === pendingSegmentIndex
                     ? {
                         start: pendingSelection.start - seg.startOffset,
                         end: pendingSelection.end - seg.startOffset,
@@ -439,12 +516,13 @@ export function NoteEditorScreen({
                     allNotes={store.allVaultNotes}
                     selectionRange={segPending}
                     onChange={(nextSeg, s, e) => {
+                      const curBody = bodyRef.current;
                       const lead = seg.needsLeadingNewlineOnInsert && nextSeg ? '\n' : '';
                       const nextFull =
-                        store.editorBody.slice(0, seg.startOffset) +
+                        curBody.slice(0, seg.startOffset) +
                         lead +
                         nextSeg +
-                        store.editorBody.slice(seg.endOffset);
+                        curBody.slice(seg.endOffset);
                       store.updateEditorBody(nextFull);
                       setSelection({
                         start: seg.startOffset + lead.length + s,
@@ -468,7 +546,7 @@ export function NoteEditorScreen({
                       })
                     }
                     onOpenDateAtRange={(rs, re) =>
-                      setDateDraft(prepareDateDraft(store.editorBody, seg.startOffset + rs, seg.startOffset + re))
+                      setDateDraft(prepareDateDraft(bodyRef.current, seg.startOffset + rs, seg.startOffset + re))
                     }
                   />
                 );
@@ -556,12 +634,12 @@ export function NoteEditorScreen({
           initialQuery={wikiLinkDraft.initialQuery}
           selectedText={wikiLinkDraft.selectedText}
           onSelectNote={(target) => {
-            const res = applyWikiLink(store.editorBody, target.title, wikiLinkDraft);
+            const res = applyWikiLink(bodyRef.current, target.title, wikiLinkDraft);
             store.updateEditorBody(res.text);
             pushSelection(res.cursor, res.cursor);
           }}
           onCreateAndLink={(title) => {
-            const res = applyWikiLink(store.editorBody, title, wikiLinkDraft);
+            const res = applyWikiLink(bodyRef.current, title, wikiLinkDraft);
             store.updateEditorBody(res.text);
             pushSelection(res.cursor, res.cursor);
           }}
@@ -574,7 +652,7 @@ export function NoteEditorScreen({
         onClose={() => setWebLinkDraft(null)}
         onApply={(name, url) => {
           if (!webLinkDraft) return;
-          const res = applyWebLink(store.editorBody, name, url, webLinkDraft.replaceStart, webLinkDraft.replaceEnd);
+          const res = applyWebLink(bodyRef.current, name, url, webLinkDraft.replaceStart, webLinkDraft.replaceEnd);
           store.updateEditorBody(res.text);
           pushSelection(res.cursor, res.cursor);
         }}
@@ -586,20 +664,24 @@ export function NoteEditorScreen({
         onClose={() => setDateDraft(null)}
         onApply={(day, isReminder) => {
           if (!dateDraft) return;
-          const res = applyDateMention(store.editorBody, day, dateDraft.replaceStart, dateDraft.replaceEnd, isReminder);
+          const res = applyDateMention(bodyRef.current, day, dateDraft.replaceStart, dateDraft.replaceEnd, isReminder);
           store.updateEditorBody(res.text);
           pushSelection(res.cursor, res.cursor);
         }}
       />
 
-      <VisualMathEditorSheet
-        open={mathModal.open}
-        initialLatex={mathModal.latex}
-        initialIsBlock={mathModal.isBlock}
-        isEditingExisting={mathModal.isEditingExisting}
-        onClose={() => setMathModal((m) => ({ ...m, open: false }))}
-        onApply={handleApplyMath}
-      />
+      {mathModal.open && (
+        <Suspense fallback={null}>
+          <VisualMathEditorSheet
+            open={mathModal.open}
+            initialLatex={mathModal.latex}
+            initialIsBlock={mathModal.isBlock}
+            isEditingExisting={mathModal.isEditingExisting}
+            onClose={() => setMathModal((m) => ({ ...m, open: false }))}
+            onApply={handleApplyMath}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

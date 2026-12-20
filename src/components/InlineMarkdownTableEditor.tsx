@@ -1,3 +1,4 @@
+import { memo, useEffect, useRef } from 'react';
 import { AlignCenter, AlignLeft, AlignRight, Columns3, Minus, Plus, Rows3, Trash2 } from 'lucide-react';
 import type {
   ActiveMarkdownTableCell,
@@ -5,7 +6,7 @@ import type {
   TableColumnAlignment,
 } from '../markdown/markdownTableEngine';
 
-export function InlineMarkdownTableEditor({
+export const InlineMarkdownTableEditor = memo(function InlineMarkdownTableEditor({
   table,
   activeCell,
   onFocusCell,
@@ -28,10 +29,20 @@ export function InlineMarkdownTableEditor({
   onSetAlignment: (colIndex: number, align: TableColumnAlignment) => void;
   onDeleteTable: () => void;
 }) {
+  const cellRefs = useRef<Map<string, HTMLInputElement>>(new Map());
   const isFocused = activeCell?.tableStartOffset === table.startOffset;
   const activeRow = isFocused ? activeCell.rowIndex : table.rows.length;
   const activeCol = isFocused ? activeCell.colIndex : table.headers.length - 1;
   const currentAlign = table.alignments[activeCol] ?? 'LEFT';
+
+  useEffect(() => {
+    if (!isFocused || !activeCell) return;
+    const key = `${activeCell.rowIndex}-${activeCell.colIndex}`;
+    const el = cellRefs.current.get(key);
+    if (el && document.activeElement !== el) {
+      el.focus();
+    }
+  }, [isFocused, activeCell?.rowIndex, activeCell?.colIndex, activeCell?.tableStartOffset]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const alignClass = (align: TableColumnAlignment) =>
     align === 'CENTER' ? 'text-center' : align === 'RIGHT' ? 'text-right' : 'text-left';
@@ -52,6 +63,11 @@ export function InlineMarkdownTableEditor({
                     }`}
                   >
                     <input
+                      ref={(el) => {
+                        const k = `0-${cIdx}`;
+                        if (el) cellRefs.current.set(k, el);
+                        else cellRefs.current.delete(k);
+                      }}
                       type="text"
                       value={cell}
                       onFocus={() => onFocusCell({ tableStartOffset: table.startOffset, rowIndex: 0, colIndex: cIdx })}
@@ -87,6 +103,11 @@ export function InlineMarkdownTableEditor({
                         }`}
                       >
                         <input
+                          ref={(el) => {
+                            const k = `${rowIndex}-${cIdx}`;
+                            if (el) cellRefs.current.set(k, el);
+                            else cellRefs.current.delete(k);
+                          }}
                           type="text"
                           value={cell}
                           onFocus={() =>
@@ -187,4 +208,4 @@ export function InlineMarkdownTableEditor({
       </div>
     </div>
   );
-}
+});

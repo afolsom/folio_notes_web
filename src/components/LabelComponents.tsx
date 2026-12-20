@@ -1,10 +1,10 @@
-import { useState } from 'react';
+import { memo, useState } from 'react';
 import { Bell, Calendar, Check, FileText, Lock, Plus, Tag, Trash2, X } from 'lucide-react';
 import { isReminderLabel, sanitizeLabel } from '../markdown/noteLabelParser';
 import { isBuiltInLabel, isReservedAutoLabel } from '../markdown/templateNotesEngine';
 import { ModalShell } from './ModalShell';
 
-export function NoteLabelPill({
+export const NoteLabelPill = memo(function NoteLabelPill({
   label,
   onClick,
   onRemove,
@@ -54,7 +54,7 @@ export function NoteLabelPill({
       )}
     </span>
   );
-}
+});
 
 export function LabelFilterPill({
   label,

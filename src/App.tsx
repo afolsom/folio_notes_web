@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import {
   Calendar,
   FolderOpen,
@@ -24,11 +24,20 @@ import {
   RenameDialog,
   VaultSwitcherSheet,
 } from './components/VaultDialogs';
-import { CalendarScreen } from './screens/CalendarScreen';
 import { FolderBrowserScreen } from './screens/FolderBrowserScreen';
-import { MindMapScreen } from './screens/MindMapScreen';
 import { NoteEditorScreen } from './screens/NoteEditorScreen';
-import { TableScreen } from './screens/TableScreen';
+
+const TableScreen = lazy(() => import('./screens/TableScreen').then((m) => ({ default: m.TableScreen })));
+const CalendarScreen = lazy(() => import('./screens/CalendarScreen').then((m) => ({ default: m.CalendarScreen })));
+const MindMapScreen = lazy(() => import('./screens/MindMapScreen').then((m) => ({ default: m.MindMapScreen })));
+
+function PaneLoadingFallback() {
+  return (
+    <div className="h-full w-full flex items-center justify-center bg-[var(--folio-paper)] text-[var(--folio-ink-muted)] text-xs font-medium">
+      Loading view…
+    </div>
+  );
+}
 
 const NAV_ITEMS: Array<{ id: FolioTab; label: string; icon: typeof NotebookPen }> = [
   { id: FolioTab.NOTES, label: 'Notes', icon: NotebookPen },
@@ -117,16 +126,26 @@ export default function App() {
           />
         );
       case FolioTab.TABLE:
-        return <TableScreen store={store} onOpenNoteActions={(n) => setActionNote(n)} />;
+        return (
+          <Suspense fallback={<PaneLoadingFallback />}>
+            <TableScreen store={store} onOpenNoteActions={(n) => setActionNote(n)} />
+          </Suspense>
+        );
       case FolioTab.CALENDAR:
         return (
-          <CalendarScreen
-            store={store}
-            onOpenDailyFolderPicker={() => setShowDailyFolderPicker(true)}
-          />
+          <Suspense fallback={<PaneLoadingFallback />}>
+            <CalendarScreen
+              store={store}
+              onOpenDailyFolderPicker={() => setShowDailyFolderPicker(true)}
+            />
+          </Suspense>
         );
       case FolioTab.MINDMAP:
-        return <MindMapScreen store={store} />;
+        return (
+          <Suspense fallback={<PaneLoadingFallback />}>
+            <MindMapScreen store={store} />
+          </Suspense>
+        );
     }
   };
 

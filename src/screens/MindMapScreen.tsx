@@ -21,11 +21,23 @@ export function MindMapScreen({ store }: { store: FolioStore }) {
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const [zoom, setZoom] = useState(1);
   const [dragging, setDragging] = useState<{ startX: number; startY: number; origX: number; origY: number } | null>(null);
+  const didDragRef = useRef(false);
+  const panRef = useRef(pan);
+  const zoomRef = useRef(zoom);
+  const hasAutoFittedRef = useRef(false);
   const [activeClusterId, setActiveClusterId] = useState<number | null>(null);
   const [showFilterModal, setShowFilterModal] = useState(false);
 
+  useEffect(() => {
+    panRef.current = pan;
+  }, [pan]);
+  useEffect(() => {
+    zoomRef.current = zoom;
+  }, [zoom]);
+
   const graph = store.filteredMindMapGraph;
   const nodeById = useMemo(() => new Map(graph.nodes.map((n) => [n.id, n])), [graph.nodes]);
+  const clusterById = useMemo(() => new Map(graph.clusters.map((c) => [c.id, c])), [graph.clusters]);
   const palette = store.isDark ? CLUSTER_COLORS_DARK : CLUSTER_COLORS_LIGHT;
 
   useEffect(() => {
@@ -37,6 +49,28 @@ export function MindMapScreen({ store }: { store: FolioStore }) {
     });
     ro.observe(el);
     return () => ro.disconnect();
+  }, []);
+
+  // Native non-passive wheel listener so preventDefault works cleanly without console warnings
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const factor = e.deltaY < 0 ? 1.12 : 0.89;
+      const curZoom = zoomRef.current;
+      const curPan = panRef.current;
+      const nextZoom = Math.max(0.2, Math.min(2.8, curZoom * factor));
+      const rect = el.getBoundingClientRect();
+      const mx = e.clientX - rect.left;
+      const my = e.clientY - rect.top;
+      const wx = (mx - curPan.x) / curZoom;
+      const wy = (my - curPan.y) / curZoom;
+      setZoom(nextZoom);
+      setPan({ x: mx - wx * nextZoom, y: my - wy * nextZoom });
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
   }, []);
 
   const fitBounds = useCallback(
@@ -58,11 +92,17 @@ export function MindMapScreen({ store }: { store: FolioStore }) {
     fitBounds(graph.boundsMinX, graph.boundsMinY, graph.boundsMaxX, graph.boundsMaxY);
   }, [fitBounds, graph]);
 
+  const fitBoundsRef = useRef(fitBounds);
+  fitBoundsRef.current = fitBounds;
+
   useEffect(() => {
-    if (graph.nodes.length > 0) {
-      fitBounds(graph.boundsMinX, graph.boundsMinY, graph.boundsMaxX, graph.boundsMaxY);
+    if (graph.nodes.length > 0 && size.w > 0 && size.h > 0) {
+      if (!hasAutoFittedRef.current || activeClusterId === null) {
+        hasAutoFittedRef.current = true;
+        fitBoundsRef.current(graph.boundsMinX, graph.boundsMinY, graph.boundsMaxX, graph.boundsMaxY);
+      }
     }
-  }, [graph.nodes.length, graph.edges.length, size.w > 0]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [graph.nodes.length, graph.edges.length, graph.boundsMinX, graph.boundsMinY, graph.boundsMaxX, graph.boundsMaxY, size.w > 0]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const zoomToCluster = (clusterId: number) => {
     const c = graph.clusters.find((x) => x.id === clusterId);
@@ -167,27 +207,19 @@ export function MindMapScreen({ store }: { store: FolioStore }) {
         }}
         onPointerDown={(e) => {
           if ((e.target as HTMLElement).closest('button')) return;
+          didDragRef.current = false;
           setDragging({ startX: e.clientX, startY: e.clientY, origX: pan.x, origY: pan.y });
           (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
         }}
         onPointerMove={(e) => {
           if (!dragging) return;
-          setPan({ x: dragging.origX + (e.clientX - dragging.startX), y: dragging.origY + (e.clientY - dragging.startY) });
+          const dx = e.clientX - dragging.startX;
+          const dy = e.clientY - dragging.startY;
+          if (Math.hypot(dx, dy) > 5) didDragRef.current = true;
+          setPan({ x: dragging.origX + dx, y: dragging.origY + dy });
         }}
         onPointerUp={() => setDragging(null)}
         onPointerCancel={() => setDragging(null)}
-        onWheel={(e) => {
-          e.preventDefault();
-          const factor = e.deltaY < 0 ? 1.12 : 0.89;
-          const nextZoom = Math.max(0.2, Math.min(2.8, zoom * factor));
-          const rect = e.currentTarget.getBoundingClientRect();
-          const mx = e.clientX - rect.left;
-          const my = e.clientY - rect.top;
-          const wx = (mx - pan.x) / zoom;
-          const wy = (my - pan.y) / zoom;
-          setZoom(nextZoom);
-          setPan({ x: mx - wx * nextZoom, y: my - wy * nextZoom });
-        }}
       >
         {graph.nodes.length === 0 ? (
           <div className="absolute inset-0 flex flex-col items-center justify-center text-center p-6 pointer-events-none">
@@ -220,6 +252,7 @@ export function MindMapScreen({ store }: { store: FolioStore }) {
                     className="cursor-pointer"
                     onClick={(e) => {
                       e.stopPropagation();
+                      if (didDragRef.current) return;
                       zoomToCluster(cluster.id);
                     }}
                   >
@@ -282,11 +315,12 @@ export function MindMapScreen({ store }: { store: FolioStore }) {
 
               {/* Nodes */}
               {graph.nodes.map((node) => {
-                const cluster = graph.clusters.find((c) => c.id === node.clusterId);
+                const cluster = clusterById.get(node.clusterId);
                 const color = cluster && cluster.colorSlot >= 0 ? palette[cluster.colorSlot % palette.length] : store.isDark ? '#9E9A94' : '#78716C';
                 const isSelected = store.activeNote?.id === node.id;
                 const degree = node.incomingCount + node.outgoingCount;
                 const label = node.note.title.length > 22 ? `${node.note.title.slice(0, 21)}…` : node.note.title;
+                const pillWidth = Math.max(76, Math.ceil(label.length * 7.2 + 28));
 
                 return (
                   <g
@@ -295,6 +329,7 @@ export function MindMapScreen({ store }: { store: FolioStore }) {
                     className="cursor-pointer"
                     onClick={(e) => {
                       e.stopPropagation();
+                      if (didDragRef.current) return;
                       void store.openNote(node.note);
                     }}
                   >
@@ -318,9 +353,9 @@ export function MindMapScreen({ store }: { store: FolioStore }) {
                     </text>
                     <g transform={`translate(0, ${node.radius + 16})`}>
                       <rect
-                        x={-Math.max(36, label.length * 3.4 + 12)}
+                        x={-pillWidth / 2}
                         y={-11}
-                        width={Math.max(72, label.length * 6.8 + 24)}
+                        width={pillWidth}
                         height={20}
                         rx={10}
                         fill={store.isDark ? '#1C1B1A' : '#FAF7F2'}

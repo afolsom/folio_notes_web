@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { ArrowUpRight, ChevronDown, ChevronUp, FilePlus, Link2, Search } from 'lucide-react';
 import type { BacklinkMention, NoteRef, OutgoingLinkItem } from '../data/vaultModels';
 import { ModalShell } from './ModalShell';
@@ -23,6 +23,10 @@ export function NoteLinkPickerSheet({
   onCreateAndLink: (title: string) => void;
 }) {
   const [query, setQuery] = useState(initialQuery);
+
+  useEffect(() => {
+    if (open) setQuery(initialQuery);
+  }, [open, initialQuery]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();

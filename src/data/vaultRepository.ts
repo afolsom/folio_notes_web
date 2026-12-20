@@ -417,9 +417,10 @@ export class VaultRepository {
     parentFolderId: string,
     content: string,
     lastModified: number,
-    sizeBytes: number
+    sizeBytes: number,
+    preparsed?: ReturnType<typeof parseNoteDocument>
   ): NoteRef {
-    const parsed = parseNoteDocument(content);
+    const parsed = preparsed ?? parseNoteDocument(content);
     const folderDisplayName =
       parentFolderId === LOCAL_ROOT_ID ? this.activeSource.displayName : baseNameOfPath(parentFolderId);
     return {
@@ -576,7 +577,7 @@ export class VaultRepository {
             const content = await file.text();
             const parsed = parseNoteDocument(content);
             bodies.set(relPath, parsed.body);
-            notes.push(this.noteRecordToRef(relPath, name, relParent, content, file.lastModified, file.size));
+            notes.push(this.noteRecordToRef(relPath, name, relParent, content, file.lastModified, file.size, parsed));
           }
         }
       };
@@ -584,8 +585,10 @@ export class VaultRepository {
       return { folders, notes, bodies };
     }
 
-    const allFolders = await this.getAllLocalFolders();
-    const allNotes = await this.getAllLocalNotes();
+    const [allFolders, allNotes] = await Promise.all([
+      this.getAllLocalFolders(),
+      this.getAllLocalNotes(),
+    ]);
     for (const f of allFolders) {
       folders.push({
         id: f.id,
@@ -599,18 +602,12 @@ export class VaultRepository {
     for (const n of allNotes) {
       const parsed = parseNoteDocument(n.content);
       bodies.set(n.id, parsed.body);
-      notes.push(this.noteRecordToRef(n.id, n.fileName, n.parentFolderId, n.content, n.lastModified, n.sizeBytes));
+      notes.push(this.noteRecordToRef(n.id, n.fileName, n.parentFolderId, n.content, n.lastModified, n.sizeBytes, parsed));
     }
     return { folders, notes, bodies };
   }
 
-  async listAllVaultNotes(): Promise<NoteRef[]> {
-    const { notes } = await this.collectAllDirectoryNotesAndFolders();
-    return notes.sort((a, b) => b.lastModified - a.lastModified);
-  }
-
-  async loadAllMoveTargets(): Promise<MoveFolderTarget[]> {
-    const { folders } = await this.collectAllDirectoryNotesAndFolders();
+  private buildMoveTargets(folders: FolderRef[]): MoveFolderTarget[] {
     const byParent = new Map<string, FolderRef[]>();
     for (const f of folders) {
       const list = byParent.get(f.parentId);
@@ -631,6 +628,56 @@ export class VaultRepository {
     };
     dfs(LOCAL_ROOT_ID, 1);
     return out;
+  }
+
+  private computeBacklinkCounts(notes: NoteRef[], bodies: Map<string, string>): Map<string, number> {
+    const byNorm = new Map<string, string[]>();
+    for (const n of notes) {
+      const norm = normalizeWikiTitle(n.title);
+      if (!norm) continue;
+      const list = byNorm.get(norm);
+      if (list) list.push(n.id);
+      else byNorm.set(norm, [n.id]);
+    }
+    const counts = new Map<string, number>();
+    for (const src of notes) {
+      const body = bodies.get(src.id) ?? '';
+      if (!body.includes('[[')) continue;
+      const seenTargets = new Set<string>();
+      for (const link of findWikiLinks(body)) {
+        const targets = byNorm.get(normalizeWikiTitle(link.targetTitle)) ?? [];
+        for (const tid of targets) {
+          if (tid === src.id || seenTargets.has(tid)) continue;
+          seenTargets.add(tid);
+          counts.set(tid, (counts.get(tid) ?? 0) + 1);
+        }
+      }
+    }
+    return counts;
+  }
+
+  async loadVaultSummary(): Promise<{
+    allNotes: NoteRef[];
+    backlinkCounts: Map<string, number>;
+    moveTargets: MoveFolderTarget[];
+  }> {
+    const { folders, notes, bodies } = await this.collectAllDirectoryNotesAndFolders();
+    const sortedNotes = [...notes].sort((a, b) => b.lastModified - a.lastModified);
+    return {
+      allNotes: sortedNotes,
+      backlinkCounts: this.computeBacklinkCounts(sortedNotes, bodies),
+      moveTargets: this.buildMoveTargets(folders),
+    };
+  }
+
+  async listAllVaultNotes(): Promise<NoteRef[]> {
+    const { notes } = await this.collectAllDirectoryNotesAndFolders();
+    return notes.sort((a, b) => b.lastModified - a.lastModified);
+  }
+
+  async loadAllMoveTargets(): Promise<MoveFolderTarget[]> {
+    const { folders } = await this.collectAllDirectoryNotesAndFolders();
+    return this.buildMoveTargets(folders);
   }
 
   async createFolder(parentFolderId: string, rawName: string): Promise<FolderRef> {
@@ -792,10 +839,27 @@ export class VaultRepository {
 
   async renameNote(note: NoteRef, newRawTitle: string): Promise<{ note: NoteRef; updatedLinksCount: number }> {
     const cleanTitle = sanitizeFileSegment(stripMdExtension(newRawTitle));
-    if (cleanTitle.toLowerCase() === note.title.toLowerCase()) {
+    if (cleanTitle === note.title) {
       return { note, updatedLinksCount: 0 };
     }
-    const newFileName = `${cleanTitle}.md`;
+    const isCaseOnlyRename = cleanTitle.toLowerCase() === note.title.toLowerCase();
+    const contents = await this.loadFolderContents(note.parentFolderId);
+    const taken = new Set(
+      contents.notes
+        .filter((n) => n.id !== note.id)
+        .map((n) => n.fileName.toLowerCase())
+    );
+    let finalTitle = cleanTitle;
+    let newFileName = `${finalTitle}.md`;
+    if (!isCaseOnlyRename && taken.has(newFileName.toLowerCase())) {
+      let suffix = 2;
+      while (taken.has(`${cleanTitle} (${suffix}).md`.toLowerCase())) {
+        suffix++;
+      }
+      finalTitle = `${cleanTitle} (${suffix})`;
+      newFileName = `${finalTitle}.md`;
+    }
+
     const newId = joinRelPath(note.parentFolderId, newFileName);
     const content = await this.readNoteContent(note.id);
     const now = Date.now();
@@ -807,7 +871,13 @@ export class VaultRepository {
       const w = await fh.createWritable();
       await w.write(content);
       await w.close();
-      await dir.removeEntry(note.fileName);
+      if (note.fileName !== newFileName) {
+        try {
+          await dir.removeEntry(note.fileName);
+        } catch {
+          // Case-insensitive filesystem already replaced entry
+        }
+      }
     } else {
       await this.putLocalNote({
         id: newId,
@@ -817,28 +887,32 @@ export class VaultRepository {
         lastModified: now,
         sizeBytes: size,
       });
-      await this.deleteLocalNoteRecord(note.id);
+      if (note.id !== newId) {
+        await this.deleteLocalNoteRecord(note.id);
+      }
     }
 
     // Rewrite wiki-links across the vault
-    const { notes, bodies } = await this.collectAllDirectoryNotesAndFolders();
     let updatedLinksCount = 0;
-    for (const other of notes) {
-      if (other.id === newId || other.id === note.id) continue;
-      const body = bodies.get(other.id) ?? '';
-      if (!body.includes('[[')) continue;
-      const raw = await this.readNoteContent(other.id);
-      const parsed = parseNoteDocument(raw);
-      const rewritten = rewriteWikiLinksForRename(parsed.body, note.title, cleanTitle);
-      if (rewritten !== parsed.body) {
-        const nextRaw = serializeNoteDocument(
-          rewritten,
-          syncReminderLabel(parsed.labels, rewritten),
-          parsed.otherFrontmatterLines,
-          parsed.createdDate
-        );
-        await this.writeNoteContent(other.id, nextRaw);
-        updatedLinksCount++;
+    if (!isCaseOnlyRename) {
+      const { notes, bodies } = await this.collectAllDirectoryNotesAndFolders();
+      for (const other of notes) {
+        if (other.id === newId || other.id === note.id) continue;
+        const body = bodies.get(other.id) ?? '';
+        if (!body.includes('[[')) continue;
+        const raw = await this.readNoteContent(other.id);
+        const parsed = parseNoteDocument(raw);
+        const rewritten = rewriteWikiLinksForRename(parsed.body, note.title, finalTitle);
+        if (rewritten !== parsed.body) {
+          const nextRaw = serializeNoteDocument(
+            rewritten,
+            syncReminderLabel(parsed.labels, rewritten),
+            parsed.otherFrontmatterLines,
+            parsed.createdDate
+          );
+          await this.writeNoteContent(other.id, nextRaw);
+          updatedLinksCount++;
+        }
       }
     }
 
@@ -871,9 +945,19 @@ export class VaultRepository {
     if (name === folder.name) return folder;
     const newId = joinRelPath(folder.parentId, name);
     const now = Date.now();
+    const isCaseOnlyRename = name.toLowerCase() === folder.name.toLowerCase();
 
     if (this.activeSource.kind === 'directory' && this.activeDirHandle) {
-      // Copy recursively then delete old folder
+      const parentDir = await getSubDirHandle(this.activeDirHandle, folder.parentId, false);
+      if (!isCaseOnlyRename) {
+        try {
+          await parentDir.getDirectoryHandle(name, { create: false });
+          throw new Error(`A folder named "${name}" already exists here.`);
+        } catch (err) {
+          if (err instanceof Error && err.message.includes('already exists')) throw err;
+        }
+      }
+      // Copy recursively preserving binary bytes, then delete old folder
       const copyDir = async (src: FileSystemDirectoryHandle, dst: FileSystemDirectoryHandle) => {
         for (const [entryName, handle] of await listDirEntries(src)) {
           if (handle.kind === 'directory') {
@@ -883,21 +967,38 @@ export class VaultRepository {
             const file = await (handle as FileSystemFileHandle).getFile();
             const dstFile = await dst.getFileHandle(entryName, { create: true });
             const w = await dstFile.createWritable();
-            await w.write(await file.text());
+            await w.write(await file.arrayBuffer());
             await w.close();
           }
         }
       };
-      const parentDir = await getSubDirHandle(this.activeDirHandle, folder.parentId, false);
       const oldDir = await parentDir.getDirectoryHandle(folder.name, { create: false });
       const newDir = await parentDir.getDirectoryHandle(name, { create: true });
       await copyDir(oldDir, newDir);
-      await parentDir.removeEntry(folder.name, { recursive: true });
+      if (!isCaseOnlyRename) {
+        await parentDir.removeEntry(folder.name, { recursive: true });
+      }
+      const vaultKey = this.getVaultKey();
+      const dailyPref = getDailyNotesFolderForVault(vaultKey);
+      const dailyId = dailyPref?.folderId;
+      if (dailyId && (dailyId === folder.id || dailyId.startsWith(`${folder.id}/`))) {
+        const nextDailyId =
+          dailyId === folder.id ? newId : `${newId}/${dailyId.slice(folder.id.length + 1)}`;
+        saveDailyNotesFolderForVault(vaultKey, nextDailyId, baseNameOfPath(nextDailyId));
+      }
       return { ...folder, id: newId, name, relativePath: newId, lastModified: now };
     }
 
-    const allFolders = await this.getAllLocalFolders();
-    const allNotes = await this.getAllLocalNotes();
+    const [allFolders, allNotes] = await Promise.all([
+      this.getAllLocalFolders(),
+      this.getAllLocalNotes(),
+    ]);
+    if (
+      !isCaseOnlyRename &&
+      allFolders.some((f) => f.id !== folder.id && f.id.toLowerCase() === newId.toLowerCase())
+    ) {
+      throw new Error(`A folder named "${name}" already exists here.`);
+    }
     const prefix = `${folder.id}/`;
 
     for (const f of allFolders) {
@@ -910,7 +1011,7 @@ export class VaultRepository {
           parentId: nextParent,
           lastModified: now,
         });
-        await this.deleteLocalFolderRecord(f.id);
+        if (f.id !== nextId) await this.deleteLocalFolderRecord(f.id);
       }
     }
     for (const n of allNotes) {
@@ -918,9 +1019,19 @@ export class VaultRepository {
         const nextParent = n.parentFolderId === folder.id ? newId : `${newId}/${n.parentFolderId.slice(prefix.length)}`;
         const nextId = joinRelPath(nextParent, n.fileName);
         await this.putLocalNote({ ...n, id: nextId, parentFolderId: nextParent, lastModified: now });
-        await this.deleteLocalNoteRecord(n.id);
+        if (n.id !== nextId) await this.deleteLocalNoteRecord(n.id);
       }
     }
+
+    const vaultKey = this.getVaultKey();
+    const dailyPref = getDailyNotesFolderForVault(vaultKey);
+    const dailyId = dailyPref?.folderId;
+    if (dailyId && (dailyId === folder.id || dailyId.startsWith(prefix))) {
+      const nextDailyId =
+        dailyId === folder.id ? newId : `${newId}/${dailyId.slice(prefix.length)}`;
+      saveDailyNotesFolderForVault(vaultKey, nextDailyId, baseNameOfPath(nextDailyId));
+    }
+
     return { ...folder, id: newId, name, relativePath: newId, lastModified: now };
   }
 
@@ -983,28 +1094,7 @@ export class VaultRepository {
 
   async loadAllBacklinkCounts(): Promise<Map<string, number>> {
     const { notes, bodies } = await this.collectAllDirectoryNotesAndFolders();
-    const byNorm = new Map<string, string[]>();
-    for (const n of notes) {
-      const norm = normalizeWikiTitle(n.title);
-      if (!norm) continue;
-      const list = byNorm.get(norm);
-      if (list) list.push(n.id);
-      else byNorm.set(norm, [n.id]);
-    }
-    const counts = new Map<string, number>();
-    for (const src of notes) {
-      const body = bodies.get(src.id) ?? '';
-      const seenTargets = new Set<string>();
-      for (const link of findWikiLinks(body)) {
-        const targets = byNorm.get(normalizeWikiTitle(link.targetTitle)) ?? [];
-        for (const tid of targets) {
-          if (tid === src.id || seenTargets.has(tid)) continue;
-          seenTargets.add(tid);
-          counts.set(tid, (counts.get(tid) ?? 0) + 1);
-        }
-      }
-    }
-    return counts;
+    return this.computeBacklinkCounts(notes, bodies);
   }
 
   async loadTableRows(): Promise<NoteTableRow[]> {
