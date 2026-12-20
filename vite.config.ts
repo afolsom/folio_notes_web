@@ -6,6 +6,11 @@ import {defineConfig} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
 
 export default defineConfig(() => {
+  const ghRepo = process.env.GITHUB_REPOSITORY?.split('/')[1];
+  const isGhProjectPage = Boolean(ghRepo && !ghRepo.endsWith('.github.io'));
+  const appScope = isGhProjectPage ? `/${ghRepo}/` : './';
+  const appId = isGhProjectPage ? `/${ghRepo}/folionotes-app` : '/folio_notes_web/folionotes-app';
+
   return {
     base: './',
     plugins: [
@@ -13,17 +18,19 @@ export default defineConfig(() => {
       tailwindcss(),
       VitePWA({
         registerType: 'autoUpdate',
-        includeAssets: ['favicon.svg', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png', 'pwa-maskable-512x512.png'],
+        filename: 'folionotes-sw.js',
+        manifestFilename: 'folionotes.webmanifest',
+        includeAssets: ['favicon.svg', 'apple-touch-icon.png'],
         manifest: {
-          id: '/folio_notes_web/',
+          id: appId,
           name: 'FolioNotes',
           short_name: 'FolioNotes',
           description: 'A warm editorial Markdown note-taking app that works offline with folders, daily notes, calendar, reminders, table view, wiki-link mind map, and LaTeX math.',
           theme_color: '#FAF7F2',
           background_color: '#FAF7F2',
           display: 'standalone',
-          start_url: './',
-          scope: './',
+          start_url: appScope,
+          scope: appScope,
           icons: [
             {
               src: './pwa-192x192.png',
@@ -46,6 +53,8 @@ export default defineConfig(() => {
           ],
         },
         workbox: {
+          cacheId: 'folio-notes-web',
+          cleanupOutdatedCaches: true,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
           globIgnores: ['**/assets/aistudio/**'],
           runtimeCaching: [
@@ -53,7 +62,7 @@ export default defineConfig(() => {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
               handler: 'CacheFirst',
               options: {
-                cacheName: 'google-fonts-cache',
+                cacheName: 'folionotes-google-fonts-cache',
                 expiration: {
                   maxEntries: 10,
                   maxAgeSeconds: 60 * 60 * 24 * 365,
@@ -67,7 +76,7 @@ export default defineConfig(() => {
               urlPattern: /^https:\/\/fonts\.gstatic\.com\/.*/i,
               handler: 'CacheFirst',
               options: {
-                cacheName: 'gstatic-fonts-cache',
+                cacheName: 'folionotes-gstatic-fonts-cache',
                 expiration: {
                   maxEntries: 15,
                   maxAgeSeconds: 60 * 60 * 24 * 365,
