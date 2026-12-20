@@ -24,6 +24,7 @@ import {
 } from '../daily/dailyNotesEngine';
 import type { FolioStore } from '../hooks/useFolioStore';
 import { NoteLabelPill } from '../components/LabelComponents';
+import { PWAInstallButton } from '../components/PWAInstallButton';
 
 export function CalendarScreen({
   store,
@@ -62,6 +63,7 @@ export function CalendarScreen({
           </button>
         </div>
         <div className="flex items-center gap-1 shrink-0">
+          <PWAInstallButton compact />
           <button
             type="button"
             onClick={jumpToToday}

@@ -10,6 +10,7 @@ import {
 import type { FolioStore } from '../hooks/useFolioStore';
 import { ModalShell } from '../components/ModalShell';
 import { ClearFilterChip } from '../components/MarkdownToolbar';
+import { PWAInstallButton } from '../components/PWAInstallButton';
 
 const CLUSTER_COLORS_LIGHT = ['#1B4D44', '#B85D3B', '#545B77', '#6E5A3A', '#3B6E8C'];
 const CLUSTER_COLORS_DARK = ['#8FD3C1', '#F0A98A', '#B5BCE2', '#D8BF92', '#8EC5E6'];
@@ -87,6 +88,7 @@ export function MindMapScreen({ store }: { store: FolioStore }) {
           </p>
         </div>
         <div className="flex items-center gap-1.5 shrink-0">
+          <PWAInstallButton compact />
           <button
             type="button"
             onClick={() => setShowFilterModal(true)}

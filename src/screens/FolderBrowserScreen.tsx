@@ -31,6 +31,7 @@ import type { FolioStore } from '../hooks/useFolioStore';
 import { EmptyVaultIllustration } from '../components/EmptyVaultIllustration';
 import { LabelFilterPill, NoteLabelPill } from '../components/LabelComponents';
 import { ClearFilterChip } from '../components/MarkdownToolbar';
+import { PWAInstallButton } from '../components/PWAInstallButton';
 
 export function FolderBrowserScreen({
   store,
@@ -61,21 +62,11 @@ export function FolderBrowserScreen({
     <div className="relative flex flex-col h-full bg-[var(--folio-paper)] text-[var(--folio-ink)]">
       {/* Header */}
       <header className="shrink-0 px-4 pt-3.5 pb-2.5 flex items-center justify-between gap-2 border-b border-[var(--folio-outline-variant)]/70">
-        <div className="flex items-center gap-2.5 min-w-0">
-          <h1 className="font-editorial text-[24px] leading-none font-semibold tracking-tight text-[var(--folio-ink)] shrink-0">
-            FolioNotes
-          </h1>
-          <button
-            type="button"
-            onClick={onOpenVaultSwitcher}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[var(--folio-surface-container)] border border-[var(--folio-outline)] text-xs font-medium text-[var(--folio-ink-muted)] hover:border-[var(--folio-primary)] hover:text-[var(--folio-ink)] transition-colors min-w-0"
-            title="Switch vault or import/export"
-          >
-            <FolderOpen className="w-3.5 h-3.5 text-[var(--folio-primary)] shrink-0" />
-            <span className="truncate max-w-[120px]">{store.activeSource.displayName}</span>
-          </button>
-        </div>
-        <div className="flex items-center gap-0.5 shrink-0">
+        <h1 className="font-editorial text-[24px] leading-none font-semibold tracking-tight text-[var(--folio-ink)] shrink-0">
+          FolioNotes
+        </h1>
+        <div className="flex items-center gap-1 shrink-0">
+          <PWAInstallButton />
           <button
             type="button"
             onClick={store.toggleTheme}
@@ -159,8 +150,17 @@ export function FolderBrowserScreen({
           </div>
         </div>
 
-        {/* Label Filter Strip */}
+        {/* Vault & Label Filter Strip */}
         <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+          <button
+            type="button"
+            onClick={onOpenVaultSwitcher}
+            className="shrink-0 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[var(--folio-surface-container)] border border-[var(--folio-outline)] text-xs font-medium text-[var(--folio-ink-muted)] hover:border-[var(--folio-primary)] hover:text-[var(--folio-ink)] transition-colors"
+            title="Switch vault or import/export"
+          >
+            <FolderOpen className="w-3 h-3 text-[var(--folio-primary)] shrink-0" />
+            <span className="truncate max-w-[110px]">{store.activeSource.displayName}</span>
+          </button>
           <button
             type="button"
             onClick={onOpenManageLabels}

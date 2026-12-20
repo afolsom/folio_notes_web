@@ -14,6 +14,7 @@ import { useFolioStore } from './hooks/useFolioStore';
 import { EmptyVaultIllustration } from './components/EmptyVaultIllustration';
 import { FolderActionsSheet, NoteActionsSheet } from './components/FolioActionSheets';
 import { ManageLabelsSheet, NoteLabelPickerSheet } from './components/LabelComponents';
+import { OfflineIndicator } from './components/OfflineIndicator';
 import { TemplatePickerSheet } from './components/TemplateComponents';
 import {
   CreateFolderDialog,
@@ -457,6 +458,9 @@ export default function App() {
           else void store.deleteNoteAction(deleteTarget.item);
         }}
       />
+
+      {/* Offline Status Pill */}
+      <OfflineIndicator />
 
       {/* Snackbar Toast */}
       {store.snackbarMessage && (

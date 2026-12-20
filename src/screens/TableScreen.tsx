@@ -26,6 +26,7 @@ import { formatBytes, formatShortDate } from '../data/vaultRepository';
 import type { FolioStore } from '../hooks/useFolioStore';
 import { NoteLabelPill } from '../components/LabelComponents';
 import { ModalShell } from '../components/ModalShell';
+import { PWAInstallButton } from '../components/PWAInstallButton';
 
 const BACKLINK_FILTER_LABELS: Record<TableBacklinkFilter, string> = {
   [TableBacklinkFilter.ALL]: 'Any',
@@ -135,6 +136,7 @@ export function TableScreen({
           </span>
         </div>
         <div className="flex items-center gap-1.5 shrink-0">
+          <PWAInstallButton compact />
           <button
             type="button"
             onClick={() => setShowColumnsModal(true)}
