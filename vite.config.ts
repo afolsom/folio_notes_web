@@ -15,7 +15,7 @@ export default defineConfig(() => {
         registerType: 'autoUpdate',
         includeAssets: ['favicon.svg', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png', 'pwa-maskable-512x512.png'],
         manifest: {
-          id: './',
+          id: '/folio_notes_web/',
           name: 'FolioNotes',
           short_name: 'FolioNotes',
           description: 'A warm editorial Markdown note-taking app that works offline with folders, daily notes, calendar, reminders, table view, wiki-link mind map, and LaTeX math.',
